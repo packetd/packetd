@@ -63,6 +63,7 @@ func NewConnPool(opts common.Options) protocol.ConnPool {
 
 // Request HTTP2 请求
 type Request struct {
+	DataBytes int `json:"-"` // DATA payload excluding padding and frame headers
 	StreamID  uint32
 	Host      string
 	Port      uint16
@@ -78,14 +79,16 @@ type Request struct {
 
 // Response HTTP/2 响应
 type Response struct {
-	StreamID uint32
-	Host     string
-	Port     uint16
-	Proto    string
-	Status   string
-	Header   http.Header
-	Size     int
-	Time     time.Time
+	DataBytes int `json:"-"` // DATA payload excluding padding and frame headers
+	StreamID  uint32
+	Host      string
+	Port      uint16
+	Proto     string
+	Status    string
+	Trailer   http.Header `json:",omitempty"`
+	Header    http.Header
+	Size      int
+	Time      time.Time
 }
 
 // RoundTrip HTTP/2 单次请求来回

@@ -201,11 +201,13 @@ const (
 type L7Proto string
 
 const (
+	L7ProtoBolt       L7Proto = "bolt"
 	L7ProtoHTTP       L7Proto = "http"
 	L7ProtoRedis      L7Proto = "redis"
 	L7ProtoMySQL      L7Proto = "mysql"
 	L7ProtoHTTP2      L7Proto = "http2"
 	L7ProtoGRPC       L7Proto = "grpc"
+	L7ProtoTriple     L7Proto = "triple"
 	L7ProtoDNS        L7Proto = "dns"
 	L7ProtoMongoDB    L7Proto = "mongodb"
 	L7ProtoPostgreSQL L7Proto = "postgresql"
@@ -215,11 +217,13 @@ const (
 
 func L7ProtoBased(l7 L7Proto) (L4Proto, bool) {
 	protos := map[L7Proto]L4Proto{
+		L7ProtoBolt:       L4ProtoTCP,
 		L7ProtoHTTP:       L4ProtoTCP,
 		L7ProtoRedis:      L4ProtoTCP,
 		L7ProtoMySQL:      L4ProtoTCP,
 		L7ProtoHTTP2:      L4ProtoTCP,
 		L7ProtoGRPC:       L4ProtoTCP,
+		L7ProtoTriple:     L4ProtoTCP,
 		L7ProtoDNS:        L4ProtoUDP,
 		L7ProtoMongoDB:    L4ProtoTCP,
 		L7ProtoPostgreSQL: L4ProtoTCP,

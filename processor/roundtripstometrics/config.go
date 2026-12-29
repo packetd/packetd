@@ -26,6 +26,8 @@ type CommonConfig struct {
 }
 
 type Config struct {
+	Bolt       CommonConfig  `config:"bolt" mapstructure:"bolt"`
+	Triple     CommonConfig  `config:"triple" mapstructure:"triple"`
 	Expired    time.Duration `config:"expired" mapstructure:"expired"`
 	HTTP       CommonConfig  `config:"http" mapstructure:"http"`
 	Redis      CommonConfig  `config:"redis" mapstructure:"redis"`

@@ -122,6 +122,7 @@ packetd 支持 `watch` 和 `agent` 两种运行模式。
 packetd 支持的应用层协议列表。
 
 - amqp
+- [bolt](./docs/protocols/bolt.md) (V1/V2, SOFA RPC)
 - dns
 - grpc
 - http
@@ -131,6 +132,53 @@ packetd 支持的应用层协议列表。
 - mysql
 - postgresql
 - redis
+- [triple](./docs/protocols/triple.md) (HTTP/2)
+
+### Triple / SOFA RPC
+
+在明文 HTTP/2 服务端口上启用 Triple 解析。macOS 本机示例：
+
+```sh
+packetd watch --ifaces lo0 --no-promisc --proto 'triple;50051' --console
+```
+
+同一端口只配置一条 triple 规则。顶层 `Proto` 表示配置的解析器。
+`Request.Protocol` 在有 Triple 专属头时为 `triple`，仅有通用 gRPC 特征时为
+`grpc-compatible`。普通 HTTP 请求不输出。原有 grpc 规则不变。
+
+- 服务名依次取 `tri-service-name`、`sofa_head_target_service` 的接口名、路径中的服务名。
+  版本优先取 `tri-service-version`，其次取 SOFA 服务标识中的版本。
+- 方法优先取 `sofa_head_method_name`，否则从路径提取。保留去掉查询参数的路径和
+  `SofaTarget`，声明与路径不一致时标注 `MetadataConflict`。
+- 按连接和 StreamID 配对，每个完整调用输出一次。Size 是各方向 DATA 载荷字节数，
+  包含 gRPC 消息前缀，不含 HTTP/2 帧头和填充。不保存正文或完整元数据。
+- `HTTPStatus` 与 `GRPCStatus` 分开记录，`Outcome` 与 gRPC 规则一致。
+  未完整捕获或取消的流可能没有记录。暂不支持 TLS 解密、HTTP/1 或流内逐条消息解析。
+
+### gRPC 响应状态
+
+`Response.Status` 和指标标签 `response.status_code` 保留 HTTP 状态码。
+`Response.GRPCStatus` 记录最终的 gRPC 状态码（字符串），缺失或无效时为 `unknown`。
+可选指标标签 `response.grpc_status_code` 单独导出该值。
+`Response.Outcome` 区分 `success`、`rpc_error`、`transport_error` 和 `unknown`。
+例如 HTTP 200 搭配 grpc-status 5 表示 RPC 失败。默认不输出 grpc-message。
+
+### Bolt / SOFA RPC
+
+指定明文 Bolt 服务端口，以下示例监听 macOS 回环网卡：
+
+```sh
+packetd watch --ifaces lo0 --no-promisc --proto 'bolt;12200' --console
+```
+
+支持 Bolt V1、V2 与可选 CRC32。按连接和 RequestID 配对，忽略心跳和单向调用。
+Service 优先取 `service`，其次取 `sofa_head_target_service`，Method 取 `sofa_head_method_name`。
+Size 为正文长度（字节），Timeout 单位为毫秒，Codec 为线上编码编号。
+不保存正文或完整 Header。Status 是 Bolt 响应码，未解析业务正文时 BusinessStatus 为 `unknown`。
+
+每个连接最多保留 4096 个待匹配 ID，按抓包时间保留 60 秒。单帧上限为 64 MiB。
+可在具备抓包权限的本机运行 `make build` 和 `python3 protocol/pbolt/testdata/loopback.py ./packetd lo0`
+验证回环流量（Linux 使用 `lo`）。
 
 ## 🔍 Observability
 
@@ -138,9 +186,23 @@ packetd 遵循了 Prometheus 以及 OpenTelemetry 社区的 metrics/traces 设�
 
 可通过配置文件的开关选择是否打开数据的上报功能：
 
-* metrics 提供了 /metrics 接口以及 remotewrite 两种形式。
+* 协议指标位于 `/protocol/metrics`，运行与抓包诊断位于 `/metrics`。协议指标也支持 remote write。
 * traces 提供了 OT HTTP exporter 上报方案。
 * roundtrips 可以搭配 ELK 方案进行持久化和检索。
+
+### Bolt 与 Triple 联合观测
+
+[本地 Agent 配置](./docs/rpc-agent.yaml) 同时监听回环网卡上的 12200 和 50051 端口。
+先启动本地 OTLP/HTTP 接收器，或将 `exporter.traces.enabled` 设为 false。
+按需调整端口和网卡，然后运行以下命令。
+
+```sh
+./packetd agent --config docs/rpc-agent.yaml
+# 产生 RPC 流量后，在另一个终端执行
+curl -s http://127.0.0.1:9091/protocol/metrics | grep -E '^(bolt|triple)_'
+```
+
+[指标、追踪与诊断说明](./docs/rpc.md) 包含状态含义、标签上限和 PromQL 示例。
 
 **Prometheus + Grafana**
 
@@ -158,6 +220,7 @@ packetd 遵循了 Prometheus 以及 OpenTelemetry 社区的 metrics/traces 设�
 
 * [快速上手](./docs/quickstart.md)
 * [架构设计](./docs/design.md)
+* [协议开发指南](./docs/protocols/README.md)
 * [配置选项](./cmd/static/packetd.reference.yaml)
 * [可观测数据](./docs/observability.md)
 * [API](./docs/api.md)

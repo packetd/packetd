@@ -1,0 +1,29 @@
+{
+  "Proto": "triple",
+  "Request": {
+    "Host": "127.0.0.1",
+    "Port": 52100,
+    "Size": 32,
+    "Time": "2025-07-01T06:00:00.001Z",
+    "StreamID": 1,
+    "Target": "127.0.0.1:50051",
+    "Protocol": "triple",
+    "Path": "/demo.Echo/echo",
+    "Service": "demo.Echo",
+    "Method": "echo",
+    "ServiceVersion": "1.0",
+    "Group": "demo",
+    "SofaTarget": "demo.Echo:1.0"
+  },
+  "Response": {
+    "Host": "127.0.0.1",
+    "Port": 50051,
+    "Size": 0,
+    "Time": "2025-07-01T06:00:00.00425Z",
+    "StreamID": 1,
+    "HTTPStatus": "200",
+    "GRPCStatus": "5",
+    "Outcome": "rpc_error"
+  },
+  "Duration": "3.25ms"
+}

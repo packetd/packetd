@@ -44,6 +44,8 @@ func (c *grpcConverter) matchLabels(req *pgrpc.Request, rsp *pgrpc.Response) lab
 		switch label {
 		case "request.service":
 			lbs = append(lbs, labels.Label{Name: "service", Value: req.Service})
+		case "response.grpc_status_code":
+			lbs = append(lbs, labels.Label{Name: "grpc_status_code", Value: rsp.GRPCStatus})
 		case "response.status_code":
 			lbs = append(lbs, labels.Label{Name: "status_code", Value: rsp.Status})
 		}

@@ -138,7 +138,7 @@ func TestStreamDecoderRequest(t *testing.T) {
 		{
 			name: "DataPadded",
 			input: [][]byte{
-				buildFrame(clientStreamID, frameHeaders, flagEndHeaders|flagEndStream,
+				buildFrame(clientStreamID, frameHeaders, flagEndHeaders,
 					buildHeadersFramePayload(false, 0, map[string]string{
 						":method":    "GET",
 						":scheme":    "https",
@@ -166,7 +166,7 @@ func TestStreamDecoderRequest(t *testing.T) {
 		{
 			name: "Priority",
 			input: [][]byte{
-				buildFrame(clientStreamID, frameHeaders, flagEndHeaders|flagEndStream|flagPriority,
+				buildFrame(clientStreamID, frameHeaders, flagEndHeaders|flagPriority,
 					buildHeadersFramePayload(true, 0, map[string]string{
 						":method":    "POST",
 						":scheme":    "http",
@@ -473,7 +473,7 @@ func TestStreamDecoderResponse(t *testing.T) {
 		{
 			name: "ErrorResponse",
 			input: [][]byte{
-				buildFrame(serverStreamID, frameHeaders, flagEndHeaders|flagEndStream,
+				buildFrame(serverStreamID, frameHeaders, flagEndHeaders,
 					buildHeadersFramePayload(false, 0, map[string]string{
 						":status": "500",
 						"x-error": "Internal Server Error",

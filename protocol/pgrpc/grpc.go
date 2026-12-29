@@ -14,13 +14,16 @@
 package pgrpc
 
 import (
+	"maps"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/packetd/packetd/common"
 	"github.com/packetd/packetd/common/socket"
 	"github.com/packetd/packetd/protocol"
+	"github.com/packetd/packetd/protocol/internal/rpcstats"
 	"github.com/packetd/packetd/protocol/phttp2"
 	"github.com/packetd/packetd/protocol/role"
 )
@@ -40,23 +43,45 @@ const (
 
 // NewConnPool 创建 GRPC 协议连接池
 func NewConnPool(opts common.Options) protocol.ConnPool {
+	return NewHTTP2ConnPool(socket.L7ProtoGRPC, opts, func(req *phttp2.Request, rsp *phttp2.Response) socket.RoundTrip {
+		return &RoundTrip{request: fromHTTP2Request(req), response: fromHTTP2Response(rsp)}
+	})
+}
+
+// NewHTTP2ConnPool shares stream matching and trailer selection across gRPC-compatible protocols.
+func NewHTTP2ConnPool(proto socket.L7Proto, opts common.Options, convert func(*phttp2.Request, *phttp2.Response) socket.RoundTrip) protocol.ConnPool {
+	config := maps.Clone(opts)
+	if config == nil {
+		config = common.NewOptions()
+	}
+	config.Merge(phttp2.OptTrailerKeys, []string{trailersGrpcStatus})
 	return protocol.NewL7TCPConnPool(
 		func() role.Matcher {
-			return role.NewListMatcher(phttp2.MaxConcurrentStreams, func(req, rsp *role.Object) bool {
+			m := role.NewListMatcher(phttp2.MaxConcurrentStreams, func(req, rsp *role.Object) bool {
 				return req.Obj.(*phttp2.Request).StreamID == rsp.Obj.(*phttp2.Response).StreamID
 			})
+			return &rpcMatcher{Matcher: m, proto: proto}
 		},
 		func(pair *role.Pair) socket.RoundTrip {
-			return &RoundTrip{
-				request:  fromHTTP2Request(pair.Request.Obj.(*phttp2.Request)),
-				response: fromHTTP2Response(pair.Response.Obj.(*phttp2.Response)),
-			}
+			return convert(pair.Request.Obj.(*phttp2.Request), pair.Response.Obj.(*phttp2.Response))
 		},
 		func(st socket.Tuple, serverPort socket.Port) protocol.Decoder {
-			opts.Merge(phttp2.OptTrailerKeys, []string{trailersGrpcStatus, trailersGrpcMessage})
-			return phttp2.NewDecoder(st, serverPort, opts)
+			return phttp2.NewRPCDecoder(st, serverPort, config, proto)
 		},
 	)
+}
+
+type rpcMatcher struct {
+	role.Matcher
+	proto socket.L7Proto
+}
+
+func (m *rpcMatcher) Match(obj *role.Object) *role.Pair {
+	pair := m.Matcher.Match(obj)
+	if pair == nil && obj.Role == role.Response {
+		rpcstats.Unmatched(m.proto)
+	}
+	return pair
 }
 
 // Request GRPC 请求
@@ -90,24 +115,54 @@ func fromHTTP2Request(req *phttp2.Request) *Request {
 
 // Response GRPC 响应
 type Response struct {
-	StreamID uint32
-	Host     string
-	Port     uint16
-	Proto    string
-	Status   string
-	Metadata http.Header
-	Size     int
-	Time     time.Time
+	StreamID   uint32
+	Host       string
+	Port       uint16
+	Proto      string
+	Status     string // HTTP status (kept for compatibility)
+	GRPCStatus string
+	Outcome    string
+	Metadata   http.Header
+	Size       int
+	Time       time.Time
+}
+
+// FinalStatus returns the normalized RPC status and outcome independently of HTTP status.
+func FinalStatus(rsp *phttp2.Response) (string, string) {
+	status := rsp.Trailer.Get(trailersGrpcStatus)
+	code, err := strconv.Atoi(status)
+	if err != nil || code < 0 || code > 16 || strconv.Itoa(code) != status {
+		status = "unknown"
+	}
+	outcome := "unknown"
+	switch {
+	case rsp.Status != "" && rsp.Status != "200":
+		outcome = "transport_error"
+	case rsp.Status == "200" && status == "0":
+		outcome = "success"
+	case rsp.Status == "200" && status != "unknown":
+		outcome = "rpc_error"
+	}
+	return status, outcome
 }
 
 func fromHTTP2Response(rsp *phttp2.Response) *Response {
+	status, outcome := FinalStatus(rsp)
+	// Do not export arbitrary error text from trailers-only responses.
+	metadata := rsp.Header
+	if metadata.Get(trailersGrpcMessage) != "" || metadata.Get(trailersGrpcStatus) != "" {
+		metadata = metadata.Clone()
+		metadata.Del(trailersGrpcMessage)
+		metadata.Del(trailersGrpcStatus)
+	}
 	return &Response{
+		GRPCStatus: status, Outcome: outcome,
 		StreamID: rsp.StreamID,
 		Host:     rsp.Host,
 		Port:     rsp.Port,
 		Proto:    PROTO,
 		Status:   rsp.Status,
-		Metadata: rsp.Header,
+		Metadata: metadata,
 		Size:     rsp.Size,
 		Time:     rsp.Time,
 	}

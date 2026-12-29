@@ -1,0 +1,56 @@
+# Local plaintext RPC example. Use lo on Linux.
+server:
+  enabled: true
+  address: "127.0.0.1:9091"
+  timeout: 1m
+  pprof: false
+logger:
+  stdout: true
+  level: info
+controller:
+  decoder:
+    bolt:
+      captureSofaTraceID: false
+    triple:
+      captureSofaTraceID: false
+sniffer:
+  ifaces: lo0
+  noPromisc: true
+  protocols:
+    rules:
+      - name: bolt
+        protocol: bolt
+        ports: [12200]
+      - name: triple
+        protocol: triple
+        ports: [50051]
+processor:
+  - name: roundtripstometrics
+    config:
+      bolt:
+        requireLabels: ["request.service", "request.method", "response.status_code", "response.outcome"]
+      triple:
+        requireLabels: ["request.protocol", "request.service", "request.method", "response.status_code", "response.grpc_status_code", "response.outcome"]
+  - name: roundtripstotraces
+    config: {}
+pipeline:
+  - name: metrics/rpc
+    processors: [roundtripstometrics]
+  - name: traces/rpc
+    processors: [roundtripstotraces]
+metricsStorage:
+  enabled: true
+  expired: 5m
+  vmHistogram: false
+exporter:
+  metrics:
+    enabled: false
+  traces:
+    enabled: true
+    endpoint: http://127.0.0.1:4318/v1/traces
+    batch: 32
+    interval: 1s
+    timeout: 5s
+  roundtrips:
+    enabled: true
+    console: true

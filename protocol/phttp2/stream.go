@@ -15,6 +15,7 @@ package phttp2
 
 import (
 	"bytes"
+	"net/http"
 	"time"
 
 	"github.com/packetd/packetd/common/socket"
@@ -107,7 +108,8 @@ const (
 
 const (
 	// headerLength HTTP/2 标准定义的头部长度
-	headerLength = 9
+	headerLength   = 9
+	maxHeaderBlock = 1 << 20
 )
 
 // streamDecoder stream 解析器
@@ -129,12 +131,16 @@ type streamDecoder struct {
 	lastPayloadConsumed uint32
 
 	header        *HeaderFields
+	trailer       http.Header
+	pendingEnd    bool
 	headerDecoder *HeaderFieldDecoder
 	headerBuf     *bytes.Buffer
 
-	drainBytes int
-	end        bool
-	reqTime    time.Time
+	dataPadding uint32
+	dataBytes   int
+	drainBytes  int
+	end         bool
+	reqTime     time.Time
 }
 
 func newStreamDecoder(id uint32, st socket.TupleRaw, serverPort socket.Port, hfd *HeaderFieldDecoder) *streamDecoder {
@@ -204,8 +210,11 @@ func (sd *streamDecoder) reset() {
 	sd.frameType = 0
 	sd.headerBuf.Reset()
 	sd.header = nil
+	sd.trailer = nil
+	sd.pendingEnd = false
 	sd.payloadLen = 0
 	sd.payloadConsumed = 0
+	sd.dataBytes = 0
 	sd.drainBytes = 0
 	sd.flags = 0
 }
@@ -218,6 +227,7 @@ func (sd *streamDecoder) archive() *role.Object {
 	if sd.isClient() {
 		field, hdr := sd.header.RequestHeader()
 		obj := role.NewRequestObject(&Request{
+			DataBytes: sd.dataBytes,
 			StreamID:  sd.id,
 			Proto:     PROTO,
 			Host:      sd.st.SrcIP,
@@ -236,14 +246,16 @@ func (sd *streamDecoder) archive() *role.Object {
 
 	field, hdr := sd.header.ResponseHeader()
 	obj := role.NewResponseObject(&Response{
-		StreamID: sd.id,
-		Proto:    PROTO,
-		Host:     sd.st.SrcIP,
-		Port:     sd.st.SrcPort,
-		Status:   field.Status,
-		Header:   hdr,
-		Size:     sd.drainBytes,
-		Time:     sd.t0,
+		DataBytes: sd.dataBytes,
+		StreamID:  sd.id,
+		Proto:     PROTO,
+		Host:      sd.st.SrcIP,
+		Port:      sd.st.SrcPort,
+		Status:    field.Status,
+		Trailer:   sd.trailer,
+		Header:    hdr,
+		Size:      sd.drainBytes,
+		Time:      sd.t0,
 	})
 	sd.reset()
 	return obj
@@ -331,7 +343,7 @@ func (sd *streamDecoder) decodeHeader(b []byte) error {
 // GRPC 协议中还声明了 Trailer 机制 基于 HTTP/2 协议 其响应分为两个部分
 //
 // - 响应头 (Headers): 在响应开始时发送 通常包含元数据（metadata）
-// - 尾部头 (Trailers): 在响应结束时发送 必须包含 grpc-status 和 grpc-message 用于标识 RPC 的最终状态
+// - 尾部头 (Trailers): 在响应结束时发送 必须包含 grpc-status，grpc-message 可选， 用于标识 RPC 的最终状态
 //
 // 即如果观察到两次 HEADERS 帧
 //
@@ -391,59 +403,51 @@ func (sd *streamDecoder) decodeHeaderFrame(b []byte) (bool, error) {
 		b = b[5:]
 	}
 
-	sd.headerBuf.Write(b)
-
-	// header 已经结束 另外一种情况则是需要在另外的 ContinuationFrame 继续追加 header
-	var isTrailers bool
-	if sd.flags&flagEndHeaders != 0 {
-		newHdr := sd.headerDecoder.Decode(sd.headerBuf.Bytes())
-		isTrailers = newHdr.IsTrailers()
-		if !isTrailers {
-			sd.header = newHdr
-		}
-		sd.headerBuf.Reset() // 复用 buffer
-		sd.reqTime = sd.t0   // Header 帧确定后即标记为请求开始时间
-		sd.payloadConsumed = 0
-		sd.payloadLen = 0
+	sd.pendingEnd = sd.flags&flagEndStream != 0
+	if sd.header == nil {
+		sd.reqTime = sd.t0
 	}
-
-	sd.state = stateDecodeHeader
-	sd.end = sd.flags&flagEndStream != 0
-
-	if isTrailers {
-		return true, nil
-	}
-	return false, nil
+	return sd.headerFragment(b)
 }
 
-// decodeContinuationFrame 解析 ContinuationFrame 帧布局如下
-//
-// +---------------------------------------------------------------+
-// |                   Header Block Fragment (*)                 ...
-// +---------------------------------------------------------------+
-//
-// ContinuationFrame 用于延续未发送完的 HEADERS 或 PUSH_PROMISE 帧的头部块
-// 如果在本帧内 Header 还为结束 则需要等待下一个数据包
+// END_STREAM belongs to HEADERS, even if END_HEADERS arrives on CONTINUATION.
+func (sd *streamDecoder) headerFragment(b []byte) (bool, error) {
+	sd.state = stateDecodeHeader
+	sd.payloadConsumed = 0
+	sd.payloadLen = 0
+	if sd.headerBuf.Len()+len(b) > maxHeaderBlock {
+		return false, errDecodeHeaderFrame
+	}
+	sd.headerBuf.Write(b)
+	if sd.flags&flagEndHeaders == 0 {
+		return false, nil
+	}
+	fields := sd.headerDecoder.Decode(sd.headerBuf.Bytes())
+	sd.headerBuf.Reset()
+	if fields == nil {
+		return false, errDecodeHeaderFrame
+	}
+	sd.end = sd.pendingEnd
+	sd.pendingEnd = false
+	// A trailers-only response carries :status and the final RPC status together.
+	if sd.header == nil || fields.Exist(headerStatus) {
+		sd.header = fields
+	}
+	if sd.end && !sd.isClient() && fields.IsTrailers() {
+		sd.trailer = make(http.Header)
+		for _, k := range fields.trailerKeys {
+			if v, ok := fields.Get(k); ok {
+				sd.trailer.Set(k, v.Value)
+				delete(fields.fields, k)
+			}
+		}
+	}
+	return sd.end, nil
+}
+
 func (sd *streamDecoder) decodeContinuationFrame(b []byte) (bool, error) {
 	sd.drainBytes += len(b)
-
-	var isTrailers bool
-	sd.headerBuf.Write(b)
-	if sd.flags&flagEndHeaders != 0 {
-		newHdr := sd.headerDecoder.Decode(sd.headerBuf.Bytes())
-		isTrailers = newHdr.IsTrailers()
-		if !isTrailers {
-			sd.header = newHdr
-		}
-		sd.headerBuf.Reset()
-		sd.reqTime = sd.t0 // Header 帧确定后即标记为请求开始时间
-		sd.payloadConsumed = 0
-		sd.payloadLen = 0
-	}
-
-	sd.state = stateDecodeHeader
-	sd.end = sd.flags&flagEndStream != 0
-	return false, nil
+	return sd.headerFragment(b)
 }
 
 // decodeDataFrame 解析 DataFrame 帧布局如下
@@ -462,23 +466,28 @@ func (sd *streamDecoder) decodeContinuationFrame(b []byte) (bool, error) {
 func (sd *streamDecoder) decodeDataFrame(cut bool, b []byte) (bool, error) {
 	sd.drainBytes += len(b)
 
-	// 当 DataFrame 在上一层被切割以后 可能会出现分多个包传入解析的情况
-	// 此时只有第一个包需要 padded
-	if sd.flags&flagPadded != 0 && !cut {
-		if len(b) < 1 {
-			return false, errInvalidPadding
-		}
-		padLen := int(b[0])
-		if padLen >= len(b) {
-			return false, errInvalidPadding
-		}
-		b = b[1 : len(b)-padLen]
-		sd.payloadConsumed += uint32(padLen) + 1
+	// Padding may arrive in a later TCP segment. Count the frame once,
+	// when complete, without retaining the DATA payload.
+	if !cut {
+		sd.dataPadding = 0
 	}
-
+	if sd.flags&flagPadded != 0 && sd.payloadConsumed == 0 {
+		if sd.payloadLen == 0 {
+			return false, errInvalidPadding
+		}
+		if len(b) > 0 {
+			sd.dataPadding = uint32(b[0]) + 1
+			if sd.dataPadding > sd.payloadLen {
+				return false, errInvalidPadding
+			}
+		}
+	}
 	sd.payloadConsumed += uint32(len(b))
-	sd.end = sd.flags&flagEndStream != 0
 	complete := sd.payloadLen == sd.payloadConsumed
+	if complete {
+		sd.dataBytes += int(sd.payloadLen - sd.dataPadding)
+	}
+	sd.end = complete && sd.flags&flagEndStream != 0
 
 	// 必须要 stream 结束才标记为完成
 	if complete && sd.end {

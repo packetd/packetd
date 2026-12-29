@@ -23,9 +23,9 @@ import (
 
 	"github.com/packetd/packetd/common"
 	"github.com/packetd/packetd/common/socket"
-	"github.com/packetd/packetd/internal/bufpool"
 	"github.com/packetd/packetd/internal/zerocopy"
 	"github.com/packetd/packetd/protocol"
+	"github.com/packetd/packetd/protocol/internal/rpcstats"
 	"github.com/packetd/packetd/protocol/role"
 )
 
@@ -35,12 +35,11 @@ func newError(format string, args ...any) error {
 }
 
 var (
-	errInvalidBytes    = newError("invalid bytes")
-	errDecodeHeader    = newError("decode Header failed")
-	errSkipConnPreface = newError("skip connection preface")
+	errInvalidBytes = newError("invalid bytes")
+	errDecodeHeader = newError("decode Header failed")
 )
 
-var connPreface = []byte("HTTP/2.0\r\n\r\nSM\r\n\r\n")
+var connPreface = []byte("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n")
 
 const (
 	// maxPayloadSize HTTP2 帧最大 payload 大小
@@ -70,23 +69,22 @@ const (
 // decoder 利用支持单链接多 Stream 的协议数据解析 内部维护了 Stream 池
 // decoder 负责正确地将数据包拆分并提交至 streamDecoder 做进一步解析
 type decoder struct {
+	rpcProto   socket.L7Proto
 	t0         time.Time
 	st         socket.TupleRaw
 	serverPort socket.Port
 
-	rbuf    *bytes.Buffer
 	hfd     *HeaderFieldDecoder
 	streams map[uint32]*streamDecoder
 
 	prevData    *streamData // 上一轮解析的状态
-	tail        []byte      // 尾部数据拼接 仅允许拼接一次 避免上一轮切割了部分数据
-	partial     uint8       // 标记上一轮的 header 是否待拼接
+	tail        []byte      // partial frame header or client preface
 	maxStreamID uint32      // 记录当前链接最大的 streamID
 }
 
 // Free 释放持有的资源
 func (d *decoder) Free() {
-	bufpool.Release(d.rbuf)
+	d.hfd.Release()
 	for _, stream := range d.streams {
 		stream.Free()
 	}
@@ -139,40 +137,32 @@ func (d *decoder) Decode(r zerocopy.Reader, t time.Time) ([]*role.Object, error)
 	if err != nil {
 		return nil, nil
 	}
-	defer d.rbuf.Reset()
-
-	var cut bool // 标识上一轮是否是待拼接数据
+	if len(d.tail) > 0 {
+		b = append(d.tail, b...)
+		d.tail = nil
+	}
 	var objs []*role.Object
 	for len(b) > 0 {
-		// 如果已经出现过两次拼接 返回解析错误
-		if d.partial > 1 {
-			return nil, errInvalidBytes
-		}
-
-		// 如果上一轮待拼接的数据 则追加在开头
-		// 使用 buffer 避免重复分配内存
-		if d.partial == 1 {
-			d.rbuf.Write(d.tail)
-			d.rbuf.Write(b)
-			b = d.rbuf.Bytes()
-		}
-
+		cut := d.prevData.lackN != 0
 		data := &streamData{}
 
 		// 正常从 header 开始解析
 		if d.prevData.lackN == 0 {
-			cut = false
+			if bytes.HasPrefix(b, connPreface) {
+				b = b[len(connPreface):]
+				continue
+			}
+			if len(b) < headerLength || bytes.HasPrefix(connPreface, b) {
+				d.tail = bytes.Clone(b)
+				break
+			}
 			data, err = d.decodeHeader(b)
 			if err != nil {
-				// 仅有一次拼接机会
-				if d.partial == 1 {
-					return nil, nil
-				}
-				return nil, err
+				d.recordDecodeError()
+				return objs, err
 			}
 		} else {
 			// 如果上一轮解析中数据还没读取完毕
-			cut = true
 			data.id = d.prevData.id
 
 			// 如果此时的 buf 的内容要大于上一轮未消费的部分
@@ -189,42 +179,74 @@ func (d *decoder) Decode(r zerocopy.Reader, t time.Time) ([]*role.Object, error)
 			}
 		}
 
-		// 状态重置
-		d.partial = 0
 		d.prevData.id = data.id
 		d.prevData.lackN = data.lackN
 
 		b = data.tail
 
+		// Reassemble headers and resets before stream dispatch. DATA stays streaming.
+		if !cut && data.lackN > 0 && (data.data[3] == frameHeaders || data.data[3] == frameContinuation || data.data[3] == frameRSTStream) {
+			if len(data.data)+int(data.lackN) > maxHeaderBlock+headerLength {
+				d.deleteStream(data.id)
+				d.recordDecodeError()
+				d.prevData.drop = true
+				continue
+			}
+			d.prevData.data = bytes.Clone(data.data)
+			continue
+		}
+		if cut && d.prevData.drop {
+			d.prevData.drop = data.lackN != 0
+			continue
+		}
+		if cut && d.prevData.data != nil {
+			d.prevData.data = append(d.prevData.data, data.data...)
+			if data.lackN != 0 {
+				continue
+			}
+			data.data = d.prevData.data
+			d.prevData.data = nil
+			cut = false
+		}
 		sd := d.getOrCreateStream(data.id)
 		obj, err := sd.Decode(cut, data.data, t)
 		if err != nil {
-			data = &streamData{} // 避免数据乱流 重置状态
-			continue
+			d.recordDecodeError()
+		} else if d.rpcProto != "" && sd.End() && sd.frameType == frameRSTStream {
+			rpcstats.Reset(d.rpcProto)
 		}
-
-		if obj == nil {
-			continue
+		if sd.End() || err != nil {
+			d.deleteStream(data.id)
 		}
-		objs = append(objs, obj)
-
-		if sd.End() {
-			d.deleteStream(sd.id)
+		if err == nil && obj != nil {
+			objs = append(objs, obj)
 		}
 	}
 
 	return objs, nil
 }
 
+func (d *decoder) recordDecodeError() {
+	if d.rpcProto != "" {
+		rpcstats.DecodeError(d.rpcProto)
+	}
+}
+
 func NewDecoder(st socket.Tuple, serverPort socket.Port, opts common.Options) protocol.Decoder {
+	return NewRPCDecoder(st, serverPort, opts, "")
+}
+
+// NewRPCDecoder tags capture diagnostics with the configured protocol.
+func NewRPCDecoder(st socket.Tuple, serverPort socket.Port, opts common.Options, proto socket.L7Proto) protocol.Decoder {
 	trailerKeys, _ := opts.GetStringSlice(OptTrailerKeys)
 	return &decoder{
+		rpcProto:   proto,
 		st:         st.ToRaw(),
 		serverPort: serverPort,
 		hfd:        NewHeaderFieldDecoder(trailerKeys...),
-		rbuf:       bufpool.Acquire(),
-		prevData:   &streamData{},
-		streams:    make(map[uint32]*streamDecoder),
+
+		prevData: &streamData{},
+		streams:  make(map[uint32]*streamDecoder),
 	}
 }
 
@@ -269,28 +291,16 @@ type streamData struct {
 	data  []byte
 	tail  []byte
 	lackN uint32
+	drop  bool
 }
 
 // decodeHeader decoder 主要负责读取 HTTP2 中的 Header 并进行 streams 的分发
 func (d *decoder) decodeHeader(b []byte) (*streamData, error) {
-	// HTTP/2 在建链的时候会先发送 Connection Preface 数据包用于确认双方都支持 HTTP/2 协议
-	// 此数据包明文传输
-	if bytes.HasSuffix(b, connPreface) {
-		return nil, errSkipConnPreface
-	}
-
-	// header 长度不足则 Clone 传入字节 留着下一轮拼接至头部解析
-	if len(b) < headerLength {
-		d.partial++
-		d.tail = bytes.Clone(b) // 必须拷贝内存
-		return nil, errDecodeHeader
-	}
-
 	// 前 3 个字节为 Header Length 即 24 位无符号整数
 	// 这里使用 uint32 存储
 	payloadLen := uint32(b[0])<<16 | uint32(b[1])<<8 | uint32(b[2])
 	if payloadLen > maxPayloadSize {
-		d.partial++ // 连续两次则上层需要判为异常
+
 		return nil, errDecodeHeader
 	}
 

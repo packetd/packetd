@@ -1,0 +1,27 @@
+{
+  "Proto": "bolt",
+  "Request": {
+    "Host": "127.0.0.1",
+    "Port": 52100,
+    "Size": 32,
+    "Time": "2025-07-01T06:00:00.001Z",
+    "Version": 2,
+    "RequestID": 42,
+    "Codec": 1,
+    "Service": "demo.Echo:1.0",
+    "Method": "echo",
+    "Timeout": 3000
+  },
+  "Response": {
+    "Host": "127.0.0.1",
+    "Port": 12200,
+    "Size": 24,
+    "Time": "2025-07-01T06:00:00.00425Z",
+    "Version": 2,
+    "RequestID": 42,
+    "Codec": 1,
+    "Status": 0,
+    "BusinessStatus": "unknown"
+  },
+  "Duration": "3.25ms"
+}
