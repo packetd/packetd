@@ -28,11 +28,22 @@ import (
 func init() { protocol.Register(socket.L7ProtoTriple, NewConnPool) }
 
 func NewConnPool(opts common.Options) protocol.ConnPool {
-	return pgrpc.NewHTTP2ConnPool(opts, newRoundTrip)
+	capture, _ := opts.GetBool("captureSofaTraceID")
+	return pgrpc.NewHTTP2ConnPool(socket.L7ProtoTriple, opts, func(req *phttp2.Request, rsp *phttp2.Response) socket.RoundTrip {
+		rt := newRoundTrip(req, rsp)
+		if capture && rt.request != nil {
+			id := first(req.Header.Get("rpc_trace_context.sofatraceid"), req.Header.Get("tri-trace-traceid"), req.Header.Get("sofa-traceid"))
+			if len(id) <= 128 {
+				rt.request.SofaTraceID = id
+			}
+		}
+		return rt
+	})
 }
 
 // Request keeps routing metadata separate from the observed HTTP/2 path.
 type Request struct {
+	SofaTraceID      string `json:"-"`
 	StreamID         uint32
 	Host             string
 	Port             uint16
@@ -73,7 +84,7 @@ func (rt *RoundTrip) Response() any           { return rt.response }
 func (rt *RoundTrip) Duration() time.Duration { return rt.response.Time.Sub(rt.request.Time) }
 func (rt *RoundTrip) Validate() bool          { return rt.request != nil && rt.Duration() >= 0 }
 
-func newRoundTrip(req *phttp2.Request, rsp *phttp2.Response) socket.RoundTrip {
+func newRoundTrip(req *phttp2.Request, rsp *phttp2.Response) *RoundTrip {
 	r := parseRequest(req)
 	if r == nil {
 		return &RoundTrip{}

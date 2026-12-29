@@ -40,6 +40,8 @@ func (c Config) GetConnExpired() time.Duration {
 }
 
 type DecoderConfig struct {
+	Bolt    map[string]any `config:"bolt"`
+	Triple  map[string]any `config:"triple"`
 	MongoDB map[string]any `config:"mongodb"`
 	Http    map[string]any `config:"http"`
 }
@@ -54,6 +56,10 @@ func (c DecoderConfig) Get(proto string) map[string]any {
 
 func (c DecoderConfig) get(proto string) map[string]any {
 	switch proto {
+	case "bolt":
+		return c.Bolt
+	case "triple":
+		return c.Triple
 	case "mongodb":
 		return c.MongoDB
 	case "http":

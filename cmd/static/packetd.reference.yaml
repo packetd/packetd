@@ -135,6 +135,11 @@ controller.autoReload: false
 
 # decoder 解析特性配置
 controller.decoder:
+  # 只将 SOFA 链路标识附加到 OTLP Span，默认关闭
+  bolt:
+    captureSofaTraceID: false
+  triple:
+    captureSofaTraceID: false
   mongodb:
     # Default: false
     # enableResponseCode 指定是否解析 Response Code/Ok 字段
@@ -196,6 +201,12 @@ processor:
 #        - "request.queue_name" # queue_name
 #        - "request.class" # class
 #        - "request.method"  # method
+
+      bolt:
+        requireLabels: ["request.service", "request.method", "response.status_code", "response.outcome"]
+
+      triple:
+        requireLabels: ["request.protocol", "request.service", "request.method", "response.status_code", "response.grpc_status_code", "response.outcome"]
 
       dns:
         requireLabels:

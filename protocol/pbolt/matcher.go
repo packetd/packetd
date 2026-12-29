@@ -17,6 +17,8 @@ import (
 	"container/list"
 	"time"
 
+	"github.com/packetd/packetd/common/socket"
+	"github.com/packetd/packetd/protocol/internal/rpcstats"
 	"github.com/packetd/packetd/protocol/role"
 )
 
@@ -75,10 +77,12 @@ func (m *matcher) Match(obj *role.Object) *role.Pair {
 		return nil
 	}
 	if e == nil {
+		rpcstats.Unmatched(socket.L7ProtoBolt)
 		return nil
 	}
 	p := e.Value.(*pending)
 	if p.request == nil || p.request.Obj.(*Request).Version != msg.Version {
+		rpcstats.Unmatched(socket.L7ProtoBolt)
 		return nil
 	}
 	m.remove(e)
