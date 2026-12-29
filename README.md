@@ -132,6 +132,28 @@ packetd 支持的应用层协议列表。
 - mysql
 - postgresql
 - redis
+- triple (HTTP/2)
+
+### Triple / SOFA RPC
+
+在明文 HTTP/2 服务端口上启用 Triple 解析。macOS 本机示例：
+
+```sh
+packetd watch --ifaces lo0 --no-promisc --proto 'triple;50051' --console
+```
+
+同一端口只配置一条 triple 规则。顶层 `Proto` 表示配置的解析器。
+`Request.Protocol` 在有 Triple 专属头时为 `triple`，仅有通用 gRPC 特征时为
+`grpc-compatible`。普通 HTTP 请求不输出。原有 grpc 规则不变。
+
+- 服务名依次取 `tri-service-name`、`sofa_head_target_service` 的接口名、路径中的服务名。
+  版本优先取 `tri-service-version`，其次取 SOFA 服务标识中的版本。
+- 方法优先取 `sofa_head_method_name`，否则从路径提取。保留去掉查询参数的路径和
+  `SofaTarget`，声明与路径不一致时标注 `MetadataConflict`。
+- 按连接和 StreamID 配对，每个完整调用输出一次。Size 是各方向 DATA 载荷字节数，
+  包含 gRPC 消息前缀，不含 HTTP/2 帧头和填充。不保存正文或完整元数据。
+- `HTTPStatus` 与 `GRPCStatus` 分开记录，`Outcome` 与 gRPC 规则一致。
+  未完整捕获或取消的流可能没有记录。暂不支持 TLS 解密、HTTP/1 或流内逐条消息解析。
 
 ### gRPC 响应状态
 

@@ -136,9 +136,11 @@ type streamDecoder struct {
 	headerDecoder *HeaderFieldDecoder
 	headerBuf     *bytes.Buffer
 
-	drainBytes int
-	end        bool
-	reqTime    time.Time
+	dataPadding uint32
+	dataBytes   int
+	drainBytes  int
+	end         bool
+	reqTime     time.Time
 }
 
 func newStreamDecoder(id uint32, st socket.TupleRaw, serverPort socket.Port, hfd *HeaderFieldDecoder) *streamDecoder {
@@ -212,6 +214,7 @@ func (sd *streamDecoder) reset() {
 	sd.pendingEnd = false
 	sd.payloadLen = 0
 	sd.payloadConsumed = 0
+	sd.dataBytes = 0
 	sd.drainBytes = 0
 	sd.flags = 0
 }
@@ -224,6 +227,7 @@ func (sd *streamDecoder) archive() *role.Object {
 	if sd.isClient() {
 		field, hdr := sd.header.RequestHeader()
 		obj := role.NewRequestObject(&Request{
+			DataBytes: sd.dataBytes,
 			StreamID:  sd.id,
 			Proto:     PROTO,
 			Host:      sd.st.SrcIP,
@@ -242,15 +246,16 @@ func (sd *streamDecoder) archive() *role.Object {
 
 	field, hdr := sd.header.ResponseHeader()
 	obj := role.NewResponseObject(&Response{
-		StreamID: sd.id,
-		Proto:    PROTO,
-		Host:     sd.st.SrcIP,
-		Port:     sd.st.SrcPort,
-		Status:   field.Status,
-		Trailer:  sd.trailer,
-		Header:   hdr,
-		Size:     sd.drainBytes,
-		Time:     sd.t0,
+		DataBytes: sd.dataBytes,
+		StreamID:  sd.id,
+		Proto:     PROTO,
+		Host:      sd.st.SrcIP,
+		Port:      sd.st.SrcPort,
+		Status:    field.Status,
+		Trailer:   sd.trailer,
+		Header:    hdr,
+		Size:      sd.drainBytes,
+		Time:      sd.t0,
 	})
 	sd.reset()
 	return obj
@@ -461,22 +466,27 @@ func (sd *streamDecoder) decodeContinuationFrame(b []byte) (bool, error) {
 func (sd *streamDecoder) decodeDataFrame(cut bool, b []byte) (bool, error) {
 	sd.drainBytes += len(b)
 
-	// 当 DataFrame 在上一层被切割以后 可能会出现分多个包传入解析的情况
-	// 此时只有第一个包需要 padded
-	if sd.flags&flagPadded != 0 && !cut {
-		if len(b) < 1 {
-			return false, errInvalidPadding
-		}
-		padLen := int(b[0])
-		if padLen >= len(b) {
-			return false, errInvalidPadding
-		}
-		b = b[1 : len(b)-padLen]
-		sd.payloadConsumed += uint32(padLen) + 1
+	// Padding may arrive in a later TCP segment. Count the frame once,
+	// when complete, without retaining the DATA payload.
+	if !cut {
+		sd.dataPadding = 0
 	}
-
+	if sd.flags&flagPadded != 0 && sd.payloadConsumed == 0 {
+		if sd.payloadLen == 0 {
+			return false, errInvalidPadding
+		}
+		if len(b) > 0 {
+			sd.dataPadding = uint32(b[0]) + 1
+			if sd.dataPadding > sd.payloadLen {
+				return false, errInvalidPadding
+			}
+		}
+	}
 	sd.payloadConsumed += uint32(len(b))
 	complete := sd.payloadLen == sd.payloadConsumed
+	if complete {
+		sd.dataBytes += int(sd.payloadLen - sd.dataPadding)
+	}
 	sd.end = complete && sd.flags&flagEndStream != 0
 
 	// 必须要 stream 结束才标记为完成

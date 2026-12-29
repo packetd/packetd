@@ -42,6 +42,13 @@ const (
 
 // NewConnPool 创建 GRPC 协议连接池
 func NewConnPool(opts common.Options) protocol.ConnPool {
+	return NewHTTP2ConnPool(opts, func(req *phttp2.Request, rsp *phttp2.Response) socket.RoundTrip {
+		return &RoundTrip{request: fromHTTP2Request(req), response: fromHTTP2Response(rsp)}
+	})
+}
+
+// NewHTTP2ConnPool shares stream matching and trailer selection across gRPC-compatible protocols.
+func NewHTTP2ConnPool(opts common.Options, convert func(*phttp2.Request, *phttp2.Response) socket.RoundTrip) protocol.ConnPool {
 	config := maps.Clone(opts)
 	if config == nil {
 		config = common.NewOptions()
@@ -54,10 +61,7 @@ func NewConnPool(opts common.Options) protocol.ConnPool {
 			})
 		},
 		func(pair *role.Pair) socket.RoundTrip {
-			return &RoundTrip{
-				request:  fromHTTP2Request(pair.Request.Obj.(*phttp2.Request)),
-				response: fromHTTP2Response(pair.Response.Obj.(*phttp2.Response)),
-			}
+			return convert(pair.Request.Obj.(*phttp2.Request), pair.Response.Obj.(*phttp2.Response))
 		},
 		func(st socket.Tuple, serverPort socket.Port) protocol.Decoder {
 			return phttp2.NewDecoder(st, serverPort, config)
@@ -108,7 +112,8 @@ type Response struct {
 	Time       time.Time
 }
 
-func fromHTTP2Response(rsp *phttp2.Response) *Response {
+// FinalStatus returns the normalized RPC status and outcome independently of HTTP status.
+func FinalStatus(rsp *phttp2.Response) (string, string) {
 	status := rsp.Trailer.Get(trailersGrpcStatus)
 	code, err := strconv.Atoi(status)
 	if err != nil || code < 0 || code > 16 || strconv.Itoa(code) != status {
@@ -123,6 +128,11 @@ func fromHTTP2Response(rsp *phttp2.Response) *Response {
 	case rsp.Status == "200" && status != "unknown":
 		outcome = "rpc_error"
 	}
+	return status, outcome
+}
+
+func fromHTTP2Response(rsp *phttp2.Response) *Response {
+	status, outcome := FinalStatus(rsp)
 	// Do not export arbitrary error text from trailers-only responses.
 	metadata := rsp.Header
 	if metadata.Get(trailersGrpcMessage) != "" || metadata.Get(trailersGrpcStatus) != "" {
