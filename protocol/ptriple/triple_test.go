@@ -23,6 +23,7 @@ import (
 	"golang.org/x/net/http2"
 	"golang.org/x/net/http2/hpack"
 
+	"github.com/packetd/packetd/common"
 	"github.com/packetd/packetd/common/socket"
 	"github.com/packetd/packetd/protocol"
 	"github.com/packetd/packetd/protocol/phttp2"
@@ -98,7 +99,12 @@ func TestClassification(t *testing.T) {
 func TestMultiplexedRPC(t *testing.T) {
 	factory, err := protocol.Get(socket.L7ProtoTriple)
 	require.NoError(t, err)
-	pool := factory(nil)
+	for _, capture := range []bool{false, true} {
+		testMultiplexedRPC(t, factory, capture)
+	}
+}
+func testMultiplexedRPC(t *testing.T, factory protocol.CreateConnPool, capture bool) {
+	pool := factory(common.Options{"captureSofaTraceID": capture})
 	defer pool.Clean()
 	st := socket.Tuple{SrcPort: 50000, DstPort: 50051}
 	conn := pool.GetOrCreate(st, st.DstPort)
@@ -124,7 +130,7 @@ func TestMultiplexedRPC(t *testing.T) {
 		require.NoError(t, fr.WriteHeaders(http2.HeadersFrameParam{StreamID: id, BlockFragment: block.Bytes(), EndHeaders: true, EndStream: end}))
 	}
 	buf.WriteString(http2.ClientPreface)
-	headers(1, false, ":method", "POST", ":path", "/demo.Svc/read", "content-type", "application/grpc", "tri-service-name", "demo.Svc")
+	headers(1, false, ":method", "POST", ":path", "/demo.Svc/read", "content-type", "application/grpc", "tri-service-name", "demo.Svc", "tri-trace-traceid", "private-trace")
 	require.NoError(t, fr.WriteData(1, false, []byte("ab")))
 	headers(3, true, ":method", "POST", ":path", "/demo.Svc/write", "content-type", "application/grpc")
 	headers(5, true, ":method", "POST", ":path", "/demo.Svc/cancel", "content-type", "application/grpc", "tri-type", "rpc")
@@ -155,4 +161,12 @@ func TestMultiplexedRPC(t *testing.T) {
 	require.Equal(t, "200", s.HTTPStatus)
 	require.Equal(t, 5, r.Size)
 	require.Equal(t, 10, s.Size)
+	if capture {
+		require.Equal(t, "private-trace", r.SofaTraceID)
+	} else {
+		require.Empty(t, r.SofaTraceID)
+	}
+	b, err := socket.JSONMarshalRoundTrip(ok)
+	require.NoError(t, err)
+	require.NotContains(t, string(b), "private-trace")
 }

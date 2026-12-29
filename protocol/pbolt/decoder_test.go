@@ -152,11 +152,11 @@ func TestMetadata(t *testing.T) {
 	null := kv("other", "")
 	be.PutUint32(null[len(null)-4:], 0xffffffff)
 	hdr := bytes.Join([][]byte{null, kv("sofa_head_target_service", "fallback"), kv("SERVICE", "first"), kv("service", "second"), kv("sofa_head_method_name", "get")}, nil)
-	if s, m, ok := metadata(hdr); !ok || s != "first" || m != "get" {
+	if s, m, _, ok := metadata(hdr, false); !ok || s != "first" || m != "get" {
 		t.Fatal(s, m, ok)
 	}
 	for _, bad := range [][]byte{{0xff, 0xff, 0xff, 0xff}, hdr[:len(hdr)-1], {0, 0, 0, 0, 0, 0, 0, 9}} {
-		if _, _, ok := metadata(bad); ok {
+		if _, _, _, ok := metadata(bad, false); ok {
 			t.Fatal("malformed KV accepted")
 		}
 	}
@@ -275,5 +275,19 @@ func TestConcurrentConnections(t *testing.T) {
 	})
 	if pool.ActiveConns() != 0 {
 		t.Fatal("connection retained")
+	}
+}
+
+func TestTraceIDOptIn(t *testing.T) {
+	b := wire(1, 1, 1, kv("rpc_trace_context.sofaTraceId", "private-trace"), nil, false)
+	for _, capture := range []bool{false, true} {
+		req := decode(t, &decoder{captureTraceID: capture}, b, now)[0].Obj.(*Request)
+		if capture && req.SofaTraceID != "private-trace" || !capture && req.SofaTraceID != "" {
+			t.Fatal("unexpected trace ID")
+		}
+		encoded, err := socket.JSONMarshalRoundTrip(&RoundTrip{request: req, response: &Response{}})
+		if err != nil || bytes.Contains(encoded, []byte("private-trace")) {
+			t.Fatal("trace ID must not appear in round trips")
+		}
 	}
 }

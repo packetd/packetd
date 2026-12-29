@@ -31,16 +31,16 @@ func field(b []byte, nullable bool) (value, rest []byte, ok bool) {
 	return b[:n], b[n:], true
 }
 
-func metadata(b []byte) (string, string, bool) {
-	var service, sofa, method string
+func metadata(b []byte, capture bool) (string, string, string, bool) {
+	var service, sofa, method, traceID string
 	for len(b) > 0 {
 		key, rest, ok := field(b, false)
 		if !ok {
-			return "", "", false
+			return "", "", "", false
 		}
 		value, next, ok := field(rest, true)
 		if !ok {
-			return "", "", false
+			return "", "", "", false
 		}
 		b = next
 		// Bound retained strings even for a full queue of unmatched requests.
@@ -48,6 +48,8 @@ func metadata(b []byte) (string, string, bool) {
 			continue
 		}
 		switch {
+		case capture && traceID == "" && len(value) <= 128 && bytes.EqualFold(key, []byte("rpc_trace_context.sofatraceid")):
+			traceID = string(value)
 		case service == "" && bytes.EqualFold(key, []byte("service")):
 			service = string(value)
 		case sofa == "" && bytes.EqualFold(key, []byte("sofa_head_target_service")):
@@ -65,5 +67,5 @@ func metadata(b []byte) (string, string, bool) {
 	if method == "" {
 		method = "unknown"
 	}
-	return service, method, true
+	return service, method, traceID, true
 }

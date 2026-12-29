@@ -186,9 +186,23 @@ packetd 遵循了 Prometheus 以及 OpenTelemetry 社区的 metrics/traces 设�
 
 可通过配置文件的开关选择是否打开数据的上报功能：
 
-* metrics 提供了 /metrics 接口以及 remotewrite 两种形式。
+* 协议指标位于 `/protocol/metrics`，运行与抓包诊断位于 `/metrics`。协议指标也支持 remote write。
 * traces 提供了 OT HTTP exporter 上报方案。
 * roundtrips 可以搭配 ELK 方案进行持久化和检索。
+
+### Bolt 与 Triple 联合观测
+
+[本地 Agent 配置](./docs/rpc-agent.yaml) 同时监听回环网卡上的 12200 和 50051 端口。
+先启动本地 OTLP/HTTP 接收器，或将 `exporter.traces.enabled` 设为 false。
+按需调整端口和网卡，然后运行以下命令。
+
+```sh
+./packetd agent --config docs/rpc-agent.yaml
+# 产生 RPC 流量后，在另一个终端执行
+curl -s http://127.0.0.1:9091/protocol/metrics | grep -E '^(bolt|triple)_'
+```
+
+[指标、追踪与诊断说明](./docs/rpc.md) 包含状态含义、标签上限和 PromQL 示例。
 
 **Prometheus + Grafana**
 

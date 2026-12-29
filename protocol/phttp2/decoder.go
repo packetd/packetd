@@ -25,6 +25,7 @@ import (
 	"github.com/packetd/packetd/common/socket"
 	"github.com/packetd/packetd/internal/zerocopy"
 	"github.com/packetd/packetd/protocol"
+	"github.com/packetd/packetd/protocol/internal/rpcstats"
 	"github.com/packetd/packetd/protocol/role"
 )
 
@@ -68,6 +69,7 @@ const (
 // decoder 利用支持单链接多 Stream 的协议数据解析 内部维护了 Stream 池
 // decoder 负责正确地将数据包拆分并提交至 streamDecoder 做进一步解析
 type decoder struct {
+	rpcProto   socket.L7Proto
 	t0         time.Time
 	st         socket.TupleRaw
 	serverPort socket.Port
@@ -156,6 +158,7 @@ func (d *decoder) Decode(r zerocopy.Reader, t time.Time) ([]*role.Object, error)
 			}
 			data, err = d.decodeHeader(b)
 			if err != nil {
+				d.recordDecodeError()
 				return objs, err
 			}
 		} else {
@@ -185,6 +188,7 @@ func (d *decoder) Decode(r zerocopy.Reader, t time.Time) ([]*role.Object, error)
 		if !cut && data.lackN > 0 && (data.data[3] == frameHeaders || data.data[3] == frameContinuation || data.data[3] == frameRSTStream) {
 			if len(data.data)+int(data.lackN) > maxHeaderBlock+headerLength {
 				d.deleteStream(data.id)
+				d.recordDecodeError()
 				d.prevData.drop = true
 				continue
 			}
@@ -206,6 +210,11 @@ func (d *decoder) Decode(r zerocopy.Reader, t time.Time) ([]*role.Object, error)
 		}
 		sd := d.getOrCreateStream(data.id)
 		obj, err := sd.Decode(cut, data.data, t)
+		if err != nil {
+			d.recordDecodeError()
+		} else if d.rpcProto != "" && sd.End() && sd.frameType == frameRSTStream {
+			rpcstats.Reset(d.rpcProto)
+		}
 		if sd.End() || err != nil {
 			d.deleteStream(data.id)
 		}
@@ -217,9 +226,21 @@ func (d *decoder) Decode(r zerocopy.Reader, t time.Time) ([]*role.Object, error)
 	return objs, nil
 }
 
+func (d *decoder) recordDecodeError() {
+	if d.rpcProto != "" {
+		rpcstats.DecodeError(d.rpcProto)
+	}
+}
+
 func NewDecoder(st socket.Tuple, serverPort socket.Port, opts common.Options) protocol.Decoder {
+	return NewRPCDecoder(st, serverPort, opts, "")
+}
+
+// NewRPCDecoder tags capture diagnostics with the configured protocol.
+func NewRPCDecoder(st socket.Tuple, serverPort socket.Port, opts common.Options, proto socket.L7Proto) protocol.Decoder {
 	trailerKeys, _ := opts.GetStringSlice(OptTrailerKeys)
 	return &decoder{
+		rpcProto:   proto,
 		st:         st.ToRaw(),
 		serverPort: serverPort,
 		hfd:        NewHeaderFieldDecoder(trailerKeys...),

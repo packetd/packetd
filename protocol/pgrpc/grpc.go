@@ -23,6 +23,7 @@ import (
 	"github.com/packetd/packetd/common"
 	"github.com/packetd/packetd/common/socket"
 	"github.com/packetd/packetd/protocol"
+	"github.com/packetd/packetd/protocol/internal/rpcstats"
 	"github.com/packetd/packetd/protocol/phttp2"
 	"github.com/packetd/packetd/protocol/role"
 )
@@ -42,13 +43,13 @@ const (
 
 // NewConnPool 创建 GRPC 协议连接池
 func NewConnPool(opts common.Options) protocol.ConnPool {
-	return NewHTTP2ConnPool(opts, func(req *phttp2.Request, rsp *phttp2.Response) socket.RoundTrip {
+	return NewHTTP2ConnPool(socket.L7ProtoGRPC, opts, func(req *phttp2.Request, rsp *phttp2.Response) socket.RoundTrip {
 		return &RoundTrip{request: fromHTTP2Request(req), response: fromHTTP2Response(rsp)}
 	})
 }
 
 // NewHTTP2ConnPool shares stream matching and trailer selection across gRPC-compatible protocols.
-func NewHTTP2ConnPool(opts common.Options, convert func(*phttp2.Request, *phttp2.Response) socket.RoundTrip) protocol.ConnPool {
+func NewHTTP2ConnPool(proto socket.L7Proto, opts common.Options, convert func(*phttp2.Request, *phttp2.Response) socket.RoundTrip) protocol.ConnPool {
 	config := maps.Clone(opts)
 	if config == nil {
 		config = common.NewOptions()
@@ -56,17 +57,31 @@ func NewHTTP2ConnPool(opts common.Options, convert func(*phttp2.Request, *phttp2
 	config.Merge(phttp2.OptTrailerKeys, []string{trailersGrpcStatus})
 	return protocol.NewL7TCPConnPool(
 		func() role.Matcher {
-			return role.NewListMatcher(phttp2.MaxConcurrentStreams, func(req, rsp *role.Object) bool {
+			m := role.NewListMatcher(phttp2.MaxConcurrentStreams, func(req, rsp *role.Object) bool {
 				return req.Obj.(*phttp2.Request).StreamID == rsp.Obj.(*phttp2.Response).StreamID
 			})
+			return &rpcMatcher{Matcher: m, proto: proto}
 		},
 		func(pair *role.Pair) socket.RoundTrip {
 			return convert(pair.Request.Obj.(*phttp2.Request), pair.Response.Obj.(*phttp2.Response))
 		},
 		func(st socket.Tuple, serverPort socket.Port) protocol.Decoder {
-			return phttp2.NewDecoder(st, serverPort, config)
+			return phttp2.NewRPCDecoder(st, serverPort, config, proto)
 		},
 	)
+}
+
+type rpcMatcher struct {
+	role.Matcher
+	proto socket.L7Proto
+}
+
+func (m *rpcMatcher) Match(obj *role.Object) *role.Pair {
+	pair := m.Matcher.Match(obj)
+	if pair == nil && obj.Role == role.Response {
+		rpcstats.Unmatched(m.proto)
+	}
+	return pair
 }
 
 // Request GRPC 请求

@@ -21,6 +21,7 @@ import (
 
 	"github.com/packetd/packetd/common/socket"
 	"github.com/packetd/packetd/internal/zerocopy"
+	"github.com/packetd/packetd/protocol/internal/rpcstats"
 	"github.com/packetd/packetd/protocol/role"
 )
 
@@ -34,13 +35,14 @@ var be = binary.BigEndian
 // Each TCP direction owns a decoder. Only the fixed header, request KV
 // section and checksum can survive a Decode call; payloads are never retained.
 type decoder struct {
-	source   socket.TupleRaw
-	response bool
-	skipped  int
-	fixed    [24]byte
-	n        int
-	start    time.Time
-	frame    *frame
+	captureTraceID bool
+	source         socket.TupleRaw
+	response       bool
+	skipped        int
+	fixed          [24]byte
+	n              int
+	start          time.Time
+	frame          *frame
 }
 
 type frame struct {
@@ -77,7 +79,7 @@ func (d *decoder) Decode(r zerocopy.Reader, t time.Time) ([]*role.Object, error)
 			if !done {
 				continue
 			}
-			if obj := d.frame.object(d.response, t); obj != nil {
+			if obj := d.frame.object(d.response, t, d.captureTraceID); obj != nil {
 				out = append(out, obj)
 			}
 			d.frame = nil
@@ -138,6 +140,7 @@ func (d *decoder) readFixed(b []byte, t time.Time) []byte {
 	// Do not reinterpret a rejected V2 header as a shifted V1 frame.
 	d.n = 0
 	if d.frame == nil {
+		rpcstats.DecodeError(socket.L7ProtoBolt)
 		d.skipped += size
 	} else {
 		d.skipped = 0
@@ -226,13 +229,14 @@ func (f *frame) consume(b []byte) ([]byte, bool) {
 			return b, false
 		}
 		if be.Uint32(f.tail[:]) != f.crc {
+			rpcstats.DecodeError(socket.L7ProtoBolt)
 			f.ignore = true
 		}
 	}
 	return b, true
 }
 
-func (f *frame) object(response bool, t time.Time) *role.Object {
+func (f *frame) object(response bool, t time.Time, capture bool) *role.Object {
 	if f.ignore {
 		return nil
 	}
@@ -240,9 +244,10 @@ func (f *frame) object(response bool, t time.Time) *role.Object {
 		f.msg.Time = t
 		return role.NewResponseObject(&Response{Message: f.msg, Status: f.status, BusinessStatus: "unknown"})
 	}
-	service, method, ok := metadata(f.header)
+	service, method, traceID, ok := metadata(f.header, capture)
 	if !ok {
+		rpcstats.DecodeError(socket.L7ProtoBolt)
 		return nil
 	}
-	return role.NewRequestObject(&Request{Message: f.msg, Timeout: f.timeout, Service: service, Method: method})
+	return role.NewRequestObject(&Request{SofaTraceID: traceID, Message: f.msg, Timeout: f.timeout, Service: service, Method: method})
 }

@@ -24,11 +24,12 @@ import (
 
 func init() { protocol.Register(socket.L7ProtoBolt, NewConnPool) }
 
-func NewConnPool(_ common.Options) protocol.ConnPool {
+func NewConnPool(opts common.Options) protocol.ConnPool {
+	capture, _ := opts.GetBool("captureSofaTraceID")
 	return protocol.NewL7TCPConnPool(newMatcher, func(p *role.Pair) socket.RoundTrip {
 		return &RoundTrip{p.Request.Obj.(*Request), p.Response.Obj.(*Response)}
 	}, func(st socket.Tuple, port socket.Port) protocol.Decoder {
-		return &decoder{source: st.ToRaw(), response: st.SrcPort == port}
+		return &decoder{captureTraceID: capture, source: st.ToRaw(), response: st.SrcPort == port}
 	})
 }
 
@@ -44,6 +45,7 @@ type Message struct {
 }
 
 type Request struct {
+	SofaTraceID string `json:"-"`
 	Message
 	Service string
 	Method  string
