@@ -66,6 +66,9 @@ sniffer.protocols:
 #    - name: "triple"
 #      protocol: "triple"
 #      ports: [50051]
+#    - name: "bolt"
+#      protocol: "bolt"
+#      ports: [12200]
 #    - name: "redis"
 #      protocol: "redis"
 #      ports: [6379]

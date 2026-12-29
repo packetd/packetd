@@ -201,6 +201,7 @@ const (
 type L7Proto string
 
 const (
+	L7ProtoBolt       L7Proto = "bolt"
 	L7ProtoHTTP       L7Proto = "http"
 	L7ProtoRedis      L7Proto = "redis"
 	L7ProtoMySQL      L7Proto = "mysql"
@@ -216,6 +217,7 @@ const (
 
 func L7ProtoBased(l7 L7Proto) (L4Proto, bool) {
 	protos := map[L7Proto]L4Proto{
+		L7ProtoBolt:       L4ProtoTCP,
 		L7ProtoHTTP:       L4ProtoTCP,
 		L7ProtoRedis:      L4ProtoTCP,
 		L7ProtoMySQL:      L4ProtoTCP,
