@@ -1,0 +1,42 @@
+name: Robustness
+on:
+  workflow_dispatch:
+  push:
+    branches: [master, 'ci/**']
+  pull_request:
+    branches: [master]
+  schedule:
+    - cron: '12 2 * * *'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  fuzz:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - run: make test-fuzz FUZZ_TIME=${{ github.event_name == 'schedule' && '5m' || '15s' }}
+      - if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: fuzz-reproducers
+          path: tests/quality/testdata/fuzz/
+          if-no-files-found: ignore
+  stability:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - run: make test-stability STRESS_TIME=${{ github.event_name == 'schedule' && '5m' || '15s' }}
