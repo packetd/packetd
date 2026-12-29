@@ -122,7 +122,7 @@ packetd 支持 `watch` 和 `agent` 两种运行模式。
 packetd 支持的应用层协议列表。
 
 - amqp
-- bolt (V1/V2, SOFA RPC)
+- [bolt](./docs/protocols/bolt.md) (V1/V2, SOFA RPC)
 - dns
 - grpc
 - http
@@ -132,7 +132,7 @@ packetd 支持的应用层协议列表。
 - mysql
 - postgresql
 - redis
-- triple (HTTP/2)
+- [triple](./docs/protocols/triple.md) (HTTP/2)
 
 ### Triple / SOFA RPC
 
@@ -220,6 +220,7 @@ curl -s http://127.0.0.1:9091/protocol/metrics | grep -E '^(bolt|triple)_'
 
 * [快速上手](./docs/quickstart.md)
 * [架构设计](./docs/design.md)
+* [协议开发指南](./docs/protocols/README.md)
 * [配置选项](./cmd/static/packetd.reference.yaml)
 * [可观测数据](./docs/observability.md)
 * [API](./docs/api.md)

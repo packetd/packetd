@@ -47,7 +47,9 @@ type Response struct {
 
 * AMQP: [amqp.json](./roundtrips/amqp.json)
 * DNS: [dns.json](./roundtrips/dns.json)
-* gGRC: [grpc.json](./roundtrips/grpc.json)
+* [Bolt](protocols/bolt.md) · [bolt.json](./roundtrips/bolt.json)
+* gRPC · [grpc.json](./roundtrips/grpc.json)
+* [Triple](protocols/triple.md) · [triple.json](./roundtrips/triple.json)
 * HTTP: [http.json](./roundtrips/http.json)
 * HTTP2: [http2.json](./roundtrips/http2.json)
 * Kafka: [kafka.json](./roundtrips/kafka.json)
@@ -93,7 +95,23 @@ Metrics:
 - grpc_request_body_bytes
 - grpc_response_body_bytes
 
-Labels: `service` `status_code`
+Labels: `service` `status_code` `grpc_status_code`
+
+`status_code` 表示 HTTP 状态。通过 `response.grpc_status_code` 单独选择最终 RPC 状态。
+
+### Bolt 与 Triple
+
+将下表中的 P 替换为 `bolt` 或 `triple`。完整配置、标签基数限制与 PromQL 见 [RPC 观测](rpc.md)。
+
+| 指标 | 含义 |
+| --- | --- |
+| `P_requests_total` | 已配对调用数 |
+| `P_errors_total` | 明确失败的调用数，不含 unknown |
+| `P_request_duration_seconds` | 调用耗时（秒） |
+| `P_request_body_bytes`、`P_response_body_bytes` | Bolt Content 或 Triple DATA 的字节数，不保存正文 |
+
+可选标签包括 `service`、`method`、`service_version`、`protocol`、`status_code` 和 `outcome`。
+Bolt 的状态码表示传输状态。Triple 的状态码表示 HTTP 状态，可另选 `grpc_status_code`。
 
 ### HTTP
 
@@ -216,7 +234,8 @@ Span Attributes:
 - rpc.system
 - rpc.method
 - rpc.service
-- rpc.grpc.status_code
+- http.response.status_code（可解析时写入整数）
+- rpc.grpc.status_code（有效时写入整数）
 - rpc.request.size
 - rpc.response.size
 - server.address
@@ -225,6 +244,16 @@ Span Attributes:
 - network.peer.port
 - rpc.grpc.request.metadata.<key>
 - rpc.grpc.response.metadata.<key>
+
+### Bolt 与 Triple
+
+每次已配对调用生成一个 `服务名/方法名` CLIENT Span。公共属性包括 `rpc.system`、`rpc.service`、
+`rpc.method`、可选的 `rpc.service.version`、`rpc.outcome`、`rpc.request.size`、`rpc.response.size` 和两端地址、端口。
+
+- Bolt 输出 `rpc.bolt.version`、`rpc.bolt.codec`、`rpc.bolt.timeout_ms`、`rpc.bolt.status_code`。
+- Triple 按可用性输出 `http.response.status_code`、`rpc.grpc.status_code`、`rpc.triple.invoke_type`、`rpc.triple.group`。
+
+明确失败时 Span 状态为 Error。`sofa.trace_id` 默认关闭，启用方式见[追踪配置](rpc.md#追踪)。
 
 ### HTTP/HTTP2
 

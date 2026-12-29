@@ -8,6 +8,8 @@
 ./packetd watch --ifaces lo0 --no-promisc --console --proto 'bolt;12200' --proto 'triple;50051'
 ```
 
+字段来源与识别边界见 [Bolt](protocols/bolt.md) 和 [Triple](protocols/triple.md)。开发和测试步骤见[协议开发指南](protocols/README.md)。
+
 ## 协议指标
 
 Prometheus 抓取 `/protocol/metrics`。表中前缀 P 可替换为 bolt 或 triple。

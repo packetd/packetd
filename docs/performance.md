@@ -182,6 +182,25 @@ Produce Request (Version: 4) => transactional_id acks timeout_ms [topic_data]
 
 MongoDB 也是同理，重点关注 `database`、`collection`、`commnad` 等核心字段，没有必要对整个 payload 进行 Bson.Unmarshal。
 
+## RPC 端到端验证
+
+以下记录用于检查抓包和导出是否一致。测试负载由客户端限速，未测量吞吐上限，不能与下方的性能基准直接比较。
+
+在 macOS arm64 的 lo0 上，使用 JDK 8、Java SOFA RPC 5.14.2，分别通过 Bolt V1（Bolt 1.6.10）
+和 Triple（grpc-java 1.53.0）直连明文服务。同一 agent 使用[示例配置](rpc-agent.yaml)，
+端口改为实际监听端口，开启 SOFA ID 关联，使用本机 OTLP/HTTP 接收端。
+
+每个协议先调用 1 次 health 和 6 次 echo，再执行 1 次 health 和目标 70 QPS、持续 2 秒的 echo 测试。
+
+| 协议 | health | echo | JSON 条数 | CLIENT Span 数 | 已知错误数 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Bolt | 2 | 146 | 148 | 148 | 0 |
+| Triple | 2 | 146 | 148 | 148 | 0 |
+
+复核时按[快速上手](quickstart.md#本机验证-rpc)启动 agent，记录调用前后的计数差值。等待最后一批 Span 导出后，
+按协议和方法比较客户端调用数、JSON 行数、`requests_total` 与耗时、双向大小直方图的 `_count` 增量和接收端 Span 数。
+单独检查[诊断指标](rpc.md#抓包诊断)。损坏的帧、无匹配请求的响应不应计入已完成调用。
+
 ## Protocols
 
 以下是不同协议的压测结果，参数均在表格中说明。压测过程关闭 traces/metrics/roundtrips 输出，仅保留 metrics server 用于观测指标。

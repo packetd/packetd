@@ -151,8 +151,34 @@ Flags:
 packetd 除了支持从网卡直接捕获网络数据，还支持加载 pcap 文件，如：
 
 ```shell
-$ packetd watch --pcap.file /my/app.pcap --console
+$ packetd watch --pcap-file /my/app.pcap --proto 'http;80' --console
 ```
+
+## 本机验证 RPC
+
+在仓库根目录执行 `make build`。以下示例使用 macOS 回环网卡和明文连接，需要抓包权限。
+Linux 请将 lo0 改为 lo。端口应与服务端实际监听端口一致。先启动 watch，再启动客户端并发起调用。
+
+```sh
+./packetd watch --ifaces lo0 --no-promisc --console --proto 'bolt;12200' --proto 'triple;50051'
+```
+
+每次完整调用应输出一条 JSON，参见 [Bolt](roundtrips/bolt.json) 和 [Triple](roundtrips/triple.json)。
+如需同时核对指标和追踪，停止 watch，按需修改[示例配置](rpc-agent.yaml)中的网卡和端口。
+示例向本机 4318 端口发送 OTLP/HTTP。没有接收端时可将 `exporter.traces.enabled` 设为 `false`。
+
+```sh
+./packetd agent --config docs/rpc-agent.yaml
+```
+
+重新建立客户端连接并调用服务，在另一终端检查[协议指标和诊断计数](rpc.md)。
+
+```sh
+curl -s http://127.0.0.1:9091/protocol/metrics | grep -E '^(bolt|triple)_'
+curl -s http://127.0.0.1:9091/metrics | grep '^packetd_rpc_'
+```
+
+诊断计数首次发生时才出现。若没有调用输出，先核对网卡、端口和明文流量，再检查是否从连接建立前开始抓包。
 
 ## agent 模式
 
