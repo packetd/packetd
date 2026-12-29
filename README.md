@@ -133,6 +133,14 @@ packetd 支持的应用层协议列表。
 - postgresql
 - redis
 
+### gRPC 响应状态
+
+`Response.Status` 和指标标签 `response.status_code` 保留 HTTP 状态码。
+`Response.GRPCStatus` 记录最终的 gRPC 状态码（字符串），缺失或无效时为 `unknown`。
+可选指标标签 `response.grpc_status_code` 单独导出该值。
+`Response.Outcome` 区分 `success`、`rpc_error`、`transport_error` 和 `unknown`。
+例如 HTTP 200 搭配 grpc-status 5 表示 RPC 失败。默认不输出 grpc-message。
+
 ### Bolt / SOFA RPC
 
 指定明文 Bolt 服务端口，以下示例监听 macOS 回环网卡：

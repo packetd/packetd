@@ -203,7 +203,8 @@ processor:
         requireLabels:
           # commonLabels...
 #        - "request.service" # service
-#        - "response.status_code" # status_code
+#        - "response.status_code" # status_code (HTTP)
+#        - "response.grpc_status_code" # grpc_status_code
 
       http:
         requireLabels:

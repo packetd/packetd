@@ -125,16 +125,15 @@ func (hfs *HeaderFields) ResponseHeader() (ResponseField, http.Header) {
 
 // IsTrailers 判断是否为 Trailers Header
 func (hfs *HeaderFields) IsTrailers() bool {
-	if hfs == nil || len(hfs.trailerKeys) == 0 {
+	if hfs == nil {
 		return false
 	}
-
-	for i := 0; i < len(hfs.trailerKeys); i++ {
-		if !hfs.Exist(hfs.trailerKeys[i]) {
-			return false
+	for _, key := range hfs.trailerKeys {
+		if hfs.Exist(key) {
+			return true
 		}
 	}
-	return true
+	return false
 }
 
 // HeaderFieldDecoder HeaderField 解析器 单个 TCP 链接唯一 链接中的所有 Stream 共享

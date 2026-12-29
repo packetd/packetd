@@ -14,7 +14,9 @@
 package pgrpc
 
 import (
+	"maps"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -40,6 +42,11 @@ const (
 
 // NewConnPool 创建 GRPC 协议连接池
 func NewConnPool(opts common.Options) protocol.ConnPool {
+	config := maps.Clone(opts)
+	if config == nil {
+		config = common.NewOptions()
+	}
+	config.Merge(phttp2.OptTrailerKeys, []string{trailersGrpcStatus})
 	return protocol.NewL7TCPConnPool(
 		func() role.Matcher {
 			return role.NewListMatcher(phttp2.MaxConcurrentStreams, func(req, rsp *role.Object) bool {
@@ -53,8 +60,7 @@ func NewConnPool(opts common.Options) protocol.ConnPool {
 			}
 		},
 		func(st socket.Tuple, serverPort socket.Port) protocol.Decoder {
-			opts.Merge(phttp2.OptTrailerKeys, []string{trailersGrpcStatus, trailersGrpcMessage})
-			return phttp2.NewDecoder(st, serverPort, opts)
+			return phttp2.NewDecoder(st, serverPort, config)
 		},
 	)
 }
@@ -90,24 +96,48 @@ func fromHTTP2Request(req *phttp2.Request) *Request {
 
 // Response GRPC 响应
 type Response struct {
-	StreamID uint32
-	Host     string
-	Port     uint16
-	Proto    string
-	Status   string
-	Metadata http.Header
-	Size     int
-	Time     time.Time
+	StreamID   uint32
+	Host       string
+	Port       uint16
+	Proto      string
+	Status     string // HTTP status (kept for compatibility)
+	GRPCStatus string
+	Outcome    string
+	Metadata   http.Header
+	Size       int
+	Time       time.Time
 }
 
 func fromHTTP2Response(rsp *phttp2.Response) *Response {
+	status := rsp.Trailer.Get(trailersGrpcStatus)
+	code, err := strconv.Atoi(status)
+	if err != nil || code < 0 || code > 16 || strconv.Itoa(code) != status {
+		status = "unknown"
+	}
+	outcome := "unknown"
+	switch {
+	case rsp.Status != "" && rsp.Status != "200":
+		outcome = "transport_error"
+	case rsp.Status == "200" && status == "0":
+		outcome = "success"
+	case rsp.Status == "200" && status != "unknown":
+		outcome = "rpc_error"
+	}
+	// Do not export arbitrary error text from trailers-only responses.
+	metadata := rsp.Header
+	if metadata.Get(trailersGrpcMessage) != "" || metadata.Get(trailersGrpcStatus) != "" {
+		metadata = metadata.Clone()
+		metadata.Del(trailersGrpcMessage)
+		metadata.Del(trailersGrpcStatus)
+	}
 	return &Response{
+		GRPCStatus: status, Outcome: outcome,
 		StreamID: rsp.StreamID,
 		Host:     rsp.Host,
 		Port:     rsp.Port,
 		Proto:    PROTO,
 		Status:   rsp.Status,
-		Metadata: rsp.Header,
+		Metadata: metadata,
 		Size:     rsp.Size,
 		Time:     rsp.Time,
 	}

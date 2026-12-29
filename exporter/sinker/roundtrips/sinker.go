@@ -72,9 +72,9 @@ func (s *Sinker) Sink(data any) error {
 		return err
 	}
 
-	s.wc.Write(b)
-	s.wc.Write([]byte{'\n'})
-	return nil
+	// Keep the delimiter in the same write when workers share a sink.
+	_, err = s.wc.Write(append(b, '\n'))
+	return err
 }
 
 func (s *Sinker) Close() {
