@@ -28,6 +28,7 @@ import (
 	"github.com/gopacket/gopacket/pcap"
 	"github.com/pkg/errors"
 	"golang.org/x/net/bpf"
+	"golang.org/x/sys/unix"
 
 	"github.com/packetd/packetd/common/socket"
 	"github.com/packetd/packetd/logger"
@@ -39,9 +40,10 @@ func init() {
 }
 
 type handler struct {
-	name   string
-	handle *afpacket.TPacket
-	pfile  *pcap.Handle
+	name     string
+	loopback bool
+	handle   *afpacket.TPacket
+	pfile    *pcap.Handle
 }
 
 type pcapSniffer struct {
@@ -120,13 +122,13 @@ func (ps *pcapSniffer) makeHandlers() error {
 		}
 
 		if bpfFilter != "" {
-			if err = ps.setBPFFilter(tp, bpfFilter); err != nil {
+			if err = ps.setBPFFilter(tp, bpfFilter, iface.Flags&net.FlagLoopback != 0); err != nil {
 				tp.Close()
 				return errors.Wrapf(err, "set bpf-filter (%s) failed", bpfFilter)
 			}
 		}
 
-		ps.handlers = append(ps.handlers, &handler{handle: tp, name: iface.Name})
+		ps.handlers = append(ps.handlers, &handler{handle: tp, name: iface.Name, loopback: iface.Flags&net.FlagLoopback != 0})
 		logger.Infof("sniffer add device (%s), address=%v", iface.Name, ifaceAddress(iface))
 	}
 
@@ -167,12 +169,24 @@ func (ps *pcapSniffer) getTpacket(device string) (*afpacket.TPacket, error) {
 	return afpacket.NewTPacket(afpacket.OptInterface(device), blockNumOpt, pollTimeout)
 }
 
-func (ps *pcapSniffer) setBPFFilter(tp *afpacket.TPacket, filter string) error {
+func (ps *pcapSniffer) setBPFFilter(tp *afpacket.TPacket, filter string, loopback bool) error {
 	pcapBPF, err := pcap.CompileBPFFilter(layers.LinkTypeEthernet, socket.MaxIPV6PacketSize, filter)
 	if err != nil {
 		return err
 	}
 	var bpfIns []bpf.RawInstruction
+	// AF_PACKET sees both outgoing and incoming copies on a loopback device.
+	// Keep one copy before UDP decoding, including after filter reload.
+	if loopback {
+		bpfIns, err = bpf.Assemble([]bpf.Instruction{
+			bpf.LoadExtension{Num: bpf.ExtType},
+			bpf.JumpIf{Cond: bpf.JumpEqual, Val: unix.PACKET_OUTGOING, SkipFalse: 1},
+			bpf.RetConstant{Val: 0},
+		})
+		if err != nil {
+			return err
+		}
+	}
 	for _, ins := range pcapBPF {
 		bpfIns = append(bpfIns, bpf.RawInstruction{
 			Op: ins.Code,
@@ -297,7 +311,13 @@ func (ps *pcapSniffer) Reload(conf *sniffer.Config) error {
 		return err
 	}
 	for _, h := range ps.handlers {
-		if err := ps.setBPFFilter(h.handle, bpfFilter); err != nil {
+		if h.pfile != nil {
+			if err := h.pfile.SetBPFFilter(bpfFilter); err != nil {
+				return err
+			}
+			continue
+		}
+		if err := ps.setBPFFilter(h.handle, bpfFilter, h.loopback); err != nil {
 			return err
 		}
 	}
