@@ -14,6 +14,8 @@
 
 ## Decoder Layer
 
+新增协议请参阅[协议开发指南](protocols/README.md)，其中包含注册、分帧、匹配、导出和测试步骤。
+
 解析层负责承上启下，上接监听层，下接处理层，其内部运行逻辑大致如下：
 
 ![decode-layer](./images/decode-layer.png)
