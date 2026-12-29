@@ -19,6 +19,7 @@ import (
 	"net"
 	"regexp"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gopacket/gopacket"
@@ -49,7 +50,8 @@ type pcapSniffer struct {
 	conf       *sniffer.Config
 	handlers   []*handler
 	wg         sync.WaitGroup
-	onL4Packet sniffer.OnL4Packet
+	start      sync.Once
+	onL4Packet atomic.Pointer[sniffer.OnL4Packet]
 }
 
 func New(conf *sniffer.Config) (sniffer.Sniffer, error) {
@@ -62,10 +64,6 @@ func New(conf *sniffer.Config) (sniffer.Sniffer, error) {
 		return nil, err
 	}
 
-	for _, h := range snif.handlers {
-		go snif.listen(h)
-	}
-
 	return snif, nil
 }
 
@@ -74,7 +72,16 @@ func (ps *pcapSniffer) L7Ports() []socket.L7Ports {
 }
 
 func (ps *pcapSniffer) SetOnL4Packet(f sniffer.OnL4Packet) {
-	ps.onL4Packet = f
+	ps.onL4Packet.Store(&f)
+	// A small capture may reach EOF before the controller has installed its callback.
+	if f != nil {
+		ps.start.Do(func() {
+			for _, h := range ps.handlers {
+				ps.wg.Add(1)
+				go ps.listen(h)
+			}
+		})
+	}
 }
 
 func (ps *pcapSniffer) Name() string {
@@ -192,8 +199,8 @@ func (ps *pcapSniffer) parsePacket(pkt []byte, ts time.Time) {
 		}
 
 		if l4pkt := sniffer.ParseTCPPacket(ts, lyr, &tcpPkt); l4pkt != nil {
-			if ps.onL4Packet != nil {
-				ps.onL4Packet(l4pkt)
+			if f := ps.onL4Packet.Load(); f != nil && *f != nil {
+				(*f)(l4pkt)
 			}
 		}
 
@@ -205,8 +212,8 @@ func (ps *pcapSniffer) parsePacket(pkt []byte, ts time.Time) {
 		}
 
 		if l4pkt := sniffer.ParseUDPDatagram(ts, lyr, &udpPkt); l4pkt != nil {
-			if ps.onL4Packet != nil {
-				ps.onL4Packet(l4pkt)
+			if f := ps.onL4Packet.Load(); f != nil && *f != nil {
+				(*f)(l4pkt)
 			}
 		}
 	}
@@ -222,7 +229,6 @@ func (ps *pcapSniffer) listen(ph *handler) {
 }
 
 func (ps *pcapSniffer) listenAfPacket(ph *handler) {
-	ps.wg.Add(1)
 	defer ps.wg.Done()
 
 	defer ph.handle.Close()
@@ -248,7 +254,6 @@ func (ps *pcapSniffer) listenAfPacket(ph *handler) {
 }
 
 func (ps *pcapSniffer) listenPcapFile(ph *handler) {
-	ps.wg.Add(1)
 	defer ps.wg.Done()
 
 	packetSource := gopacket.NewPacketSource(ph.pfile, ph.pfile.LinkType())
@@ -270,6 +275,9 @@ func (ps *pcapSniffer) listenPcapFile(ph *handler) {
 func (ps *pcapSniffer) Stats() []sniffer.Stats {
 	lst := make([]sniffer.Stats, 0, len(ps.handlers))
 	for _, ph := range ps.handlers {
+		if ph.pfile != nil {
+			continue
+		}
 		_, stats, err := ph.handle.SocketStats()
 		if err != nil {
 			continue
@@ -300,6 +308,11 @@ func (ps *pcapSniffer) Reload(conf *sniffer.Config) error {
 func (ps *pcapSniffer) Close() {
 	ps.cancel()
 	ps.wg.Wait()
+	for _, h := range ps.handlers {
+		if h.pfile != nil {
+			h.pfile.Close()
+		}
+	}
 }
 
 // filterInterfaces 过滤指定网卡

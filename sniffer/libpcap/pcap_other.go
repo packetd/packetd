@@ -21,6 +21,7 @@ import (
 	"net"
 	"regexp"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gopacket/gopacket"
@@ -48,7 +49,8 @@ type pcapSniffer struct {
 	conf       *sniffer.Config
 	handlers   []*handler
 	wg         sync.WaitGroup
-	onL4Packet sniffer.OnL4Packet
+	start      sync.Once
+	onL4Packet atomic.Pointer[sniffer.OnL4Packet]
 }
 
 func (ps *pcapSniffer) Name() string {
@@ -56,7 +58,16 @@ func (ps *pcapSniffer) Name() string {
 }
 
 func (ps *pcapSniffer) SetOnL4Packet(f sniffer.OnL4Packet) {
-	ps.onL4Packet = f
+	ps.onL4Packet.Store(&f)
+	// A small capture may reach EOF before the controller has installed its callback.
+	if f != nil {
+		ps.start.Do(func() {
+			for _, h := range ps.handlers {
+				ps.wg.Add(1)
+				go ps.listen(h)
+			}
+		})
+	}
 }
 
 func (ps *pcapSniffer) L7Ports() []socket.L7Ports {
@@ -71,10 +82,6 @@ func New(conf *sniffer.Config) (sniffer.Sniffer, error) {
 	snif.ctx, snif.cancel = context.WithCancel(context.Background())
 	if err := snif.makeHandlers(); err != nil {
 		return nil, err
-	}
-
-	for _, h := range snif.handlers {
-		go snif.listen(h)
 	}
 
 	return snif, nil
@@ -157,8 +164,8 @@ func (ps *pcapSniffer) parsePacket(packet gopacket.Packet) {
 			return
 		}
 		if l4pkt := sniffer.ParseTCPPacket(time.Now(), lyr, &tcpPkt); l4pkt != nil {
-			if ps.onL4Packet != nil {
-				ps.onL4Packet(l4pkt)
+			if f := ps.onL4Packet.Load(); f != nil && *f != nil {
+				(*f)(l4pkt)
 			}
 		}
 
@@ -169,15 +176,14 @@ func (ps *pcapSniffer) parsePacket(packet gopacket.Packet) {
 			return
 		}
 		if l4pkt := sniffer.ParseUDPDatagram(time.Now(), lyr, &udpPkt); l4pkt != nil {
-			if ps.onL4Packet != nil {
-				ps.onL4Packet(l4pkt)
+			if f := ps.onL4Packet.Load(); f != nil && *f != nil {
+				(*f)(l4pkt)
 			}
 		}
 	}
 }
 
 func (ps *pcapSniffer) listen(ph *handler) {
-	ps.wg.Add(1)
 	defer ps.wg.Done()
 
 	packetSource := gopacket.NewPacketSource(ph.handle, ph.handle.LinkType())
