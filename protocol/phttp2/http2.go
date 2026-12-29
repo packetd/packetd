@@ -83,6 +83,7 @@ type Response struct {
 	Port     uint16
 	Proto    string
 	Status   string
+	Trailer  http.Header `json:",omitempty"`
 	Header   http.Header
 	Size     int
 	Time     time.Time
