@@ -29,5 +29,6 @@ import (
 	_ "github.com/packetd/packetd/protocol/pmysql"
 	_ "github.com/packetd/packetd/protocol/ppostgresql"
 	_ "github.com/packetd/packetd/protocol/predis"
+ _ "github.com/packetd/packetd/protocol/ptriple"
 	_ "github.com/packetd/packetd/sniffer/libpcap"
 )

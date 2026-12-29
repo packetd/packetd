@@ -206,6 +206,7 @@ const (
 	L7ProtoMySQL      L7Proto = "mysql"
 	L7ProtoHTTP2      L7Proto = "http2"
 	L7ProtoGRPC       L7Proto = "grpc"
+	L7ProtoTriple     L7Proto = "triple"
 	L7ProtoDNS        L7Proto = "dns"
 	L7ProtoMongoDB    L7Proto = "mongodb"
 	L7ProtoPostgreSQL L7Proto = "postgresql"
@@ -220,6 +221,7 @@ func L7ProtoBased(l7 L7Proto) (L4Proto, bool) {
 		L7ProtoMySQL:      L4ProtoTCP,
 		L7ProtoHTTP2:      L4ProtoTCP,
 		L7ProtoGRPC:       L4ProtoTCP,
+		L7ProtoTriple:     L4ProtoTCP,
 		L7ProtoDNS:        L4ProtoUDP,
 		L7ProtoMongoDB:    L4ProtoTCP,
 		L7ProtoPostgreSQL: L4ProtoTCP,

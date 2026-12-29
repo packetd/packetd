@@ -63,6 +63,9 @@ sniffer.blockNum: 16
 #  - host: Host 地址（可选）
 sniffer.protocols:
   rules:
+#    - name: "triple"
+#      protocol: "triple"
+#      ports: [50051]
 #    - name: "redis"
 #      protocol: "redis"
 #      ports: [6379]
