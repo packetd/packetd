@@ -29,7 +29,7 @@ sudo setcap -r ./packetd
 
 在有 BPF 读取权限的 macOS 上直接执行 `make test-e2e`。
 服务端、客户端和 OTLP 接收端都在本机。测试使用 HTTP、HTTP/2、gRPC、Redis 和 DNS 的线格式样本，
-不依赖真实 SDK。验证每个协议的调用字段、总 Span 数，以及 HTTP 的状态、响应大小、时间和 traceparent 关联。
+不依赖真实 SDK。按协议和服务端口核对 JSON、请求数、耗时与双向字节数直方图、Span 耗时和大小，额外验证 HTTP 的状态和 traceparent 关联。
 只运行 `go test ./...` 时，未设置环境变量的外部进程测试会跳过。
 
 ## 新增协议或复现回归

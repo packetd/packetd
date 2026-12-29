@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -180,26 +181,27 @@ exporter:
 		send()
 	}
 	assertCalls(t, log, cases)
-	var metrics string
-	require.Eventually(t, func() bool { metrics = scrape(); return strings.Contains(metrics, "http_requests_total") }, 6*time.Second, 100*time.Millisecond)
-	for _, name := range []string{"http_requests_total", "http_request_duration_seconds_count", "http_response_body_bytes_count", "http_response_body_bytes_sum"} {
-		value := "1"
-		if strings.HasSuffix(name, "_sum") {
-			value = "4"
-		}
-		require.Regexp(t, `(?m)^`+name+`\{[^}]*method="GET"[^}]*status_code="200"[^}]*\} `+value+`(?:\.0+)?$`, metrics)
-	}
 	rows, err := records(log)
 	require.NoError(t, err)
-	var elapsed time.Duration
-	for _, r := range rows {
-		if r["Proto"] == "http" {
-			elapsed, err = time.ParseDuration(r["Duration"].(string))
-			require.NoError(t, err)
+	var metrics string
+	require.Eventually(t, func() bool {
+		metrics = scrape()
+		for _, c := range cases {
+			if !strings.Contains(metrics, c.protocol+"_requests_total") {
+				return false
+			}
 		}
+		return true
+	}, 6*time.Second, 100*time.Millisecond, "missing protocol metrics")
+	byPort := make(map[int64]row)
+	for _, r := range rows {
+		response := r["Response"].(map[string]any)
+		port := int64(response["Port"].(float64))
+		byPort[port] = r
+		assertMetrics(t, metrics, r)
 	}
 	deadline := time.After(8 * time.Second)
-	count, matched := 0, 0
+	count := 0
 	for count < len(cases) {
 		select {
 		case b := <-payloads:
@@ -214,16 +216,28 @@ exporter:
 					for k := 0; k < spans.Len(); k++ {
 						span := spans.At(k)
 						attr := span.Attributes().AsRaw()
-						if attr["url.full"] != "/probe" {
+						port := attr["server.port"].(int64)
+						require.Contains(t, byPort, port)
+						r := byPort[port]
+						delete(byPort, port)
+						elapsed, err := time.ParseDuration(r["Duration"].(string))
+						require.NoError(t, err)
+						require.InDelta(t, elapsed.Nanoseconds(), int64(span.EndTimestamp()-span.StartTimestamp()), 1000)
+						prefix := map[string]string{"dns": "dns", "http": "http", "http2": "http", "grpc": "rpc", "redis": "db"}[r["Proto"].(string)]
+						for _, side := range []string{"Request", "Response"} {
+							size := int64(r[side].(map[string]any)["Size"].(float64))
+							require.Equal(t, size, attr[prefix+"."+strings.ToLower(side)+".size"])
+						}
+						if r["Proto"] != "http" {
 							continue
 						}
-						matched++
+						require.Equal(t, "/probe", attr["url.full"])
 						require.Equal(t, "GET", span.Name())
 						require.Equal(t, int64(200), attr["http.response.status_code"])
 						require.Equal(t, int64(4), attr["http.response.size"])
 						require.Equal(t, "0123456789abcdef0123456789abcdef", span.TraceID().String())
 						require.Equal(t, "0123456789abcdef", span.ParentSpanID().String())
-						require.InDelta(t, elapsed.Nanoseconds(), int64(span.EndTimestamp()-span.StartTimestamp()), 1000)
+
 					}
 				}
 			}
@@ -232,5 +246,43 @@ exporter:
 		}
 	}
 	require.Equal(t, len(cases), count)
-	require.Equal(t, 1, matched)
+	require.Empty(t, byPort)
+}
+
+// Each protocol has exactly one series and one complete call in this isolated agent.
+func assertMetrics(t *testing.T, metrics string, r row) {
+	t.Helper()
+	proto := r["Proto"].(string)
+	elapsed, err := time.ParseDuration(r["Duration"].(string))
+	require.NoError(t, err)
+	want := map[string]float64{
+		"requests_total":                 1,
+		"request_duration_seconds_count": 1,
+		"request_duration_seconds_sum":   elapsed.Seconds(),
+		"request_body_bytes_count":       1,
+		"response_body_bytes_count":      1,
+		"request_body_bytes_sum":         r["Request"].(map[string]any)["Size"].(float64),
+		"response_body_bytes_sum":        r["Response"].(map[string]any)["Size"].(float64),
+	}
+	for _, line := range strings.Split(metrics, "\n") {
+		if !strings.HasPrefix(line, proto+"_") {
+			continue
+		}
+		name, _, _ := strings.Cut(strings.TrimPrefix(line, proto+"_"), "{")
+		name, _, _ = strings.Cut(name, " ")
+		expected, ok := want[name]
+		if !ok {
+			continue
+		}
+		if proto == "http" {
+			require.Contains(t, line, `method="GET"`)
+			require.Contains(t, line, `status_code="200"`)
+		}
+		fields := strings.Fields(line)
+		got, err := strconv.ParseFloat(fields[len(fields)-1], 64)
+		require.NoError(t, err)
+		require.InDelta(t, expected, got, 0.000001, line)
+		delete(want, name)
+	}
+	require.Empty(t, want, "missing %s metrics", proto)
 }
