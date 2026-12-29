@@ -1,0 +1,41 @@
+name: Compatibility
+on:
+  workflow_dispatch:
+  push:
+    branches: [master, 'ci/**']
+  pull_request:
+    branches: [master]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  native:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - run: make test-replay
+      - run: ./packetd version && ./packetd --help
+  docker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - run: |
+          docker build --build-arg COMMIT="$GITHUB_SHA" -t packetd:ci .
+          docker run --rm packetd:ci version | grep -F "$GITHUB_SHA"
+          docker run --rm packetd:ci watch --help | grep -F -- '--pcap-file'

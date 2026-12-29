@@ -1,143 +1,92 @@
-name: release
-
+name: Release
 on:
   push:
-    tags:
-      - 'v*.*.*'
+    branches: ['ci/**']
+    tags: ['v*.*.*']
+  workflow_dispatch:
+permissions:
+  contents: read
 
 jobs:
   build:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
     strategy:
+      fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
-            goos: linux
-            goarch: amd64
-            cgo: 1
-          - os: ubuntu-latest
-            goos: linux
-            goarch: arm64
-            cgo: 1
-            cc: aarch64-linux-gnu-gcc
-          - os: macos-latest
-            goos: darwin
-            goarch: amd64
-            cgo: 1
-          - os: macos-latest
-            goos: darwin
-            goarch: arm64
-            cgo: 1
-
-    runs-on: ${{ matrix.os }}
+          - {os: ubuntu-latest, target: linux-amd64}
+          - {os: ubuntu-24.04-arm, target: linux-arm64}
+          - {os: macos-15-intel, target: darwin-amd64}
+          - {os: macos-latest, target: darwin-arm64}
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          fetch-depth: 0
-
-      - name: Set up Go
-        uses: actions/setup-go@v4
-        with:
-          go-version: '1.24.0'
-
-      - name: Install system dependencies (Linux)
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libpcap-dev
-
-      - name: Build libpcap for ARM64
-        if: matrix.goos == 'linux' && matrix.goarch == 'arm64'
-        run: |
-          # Install compile tools
-          sudo apt-get update
-          sudo apt-get install -y gcc-aarch64-linux-gnu g++-aarch64-linux-gnu
-          
-          # Compile
-          wget https://www.tcpdump.org/release/libpcap-1.10.5.tar.xz
-          tar -xf libpcap-1.10.5.tar.xz
-          cd libpcap-1.10.5
-          
-          CC=aarch64-linux-gnu-gcc \
-          AR=aarch64-linux-gnu-ar \
-          RANLIB=aarch64-linux-gnu-ranlib \
-          ./configure \
-          --host=aarch64-linux-gnu \
-          --prefix=$PWD/../libpcap-arm64 \
-          --disable-shared \
-          --enable-static \
-          --without-libnl
-          
-          make
-          make install
-          
-          # Env
-          echo "PCAP_PATH=$PWD/../libpcap-arm64" >> $GITHUB_ENV
-          cd ..
-
-      - name: Install system dependencies (macOS)
-        if: runner.os == 'macOS'
-        run: |
-          brew install libpcap
-
-      - name: Install dependencies
-        run: make mod
-
-      - name: Install build tools
-        run: make tools
-
-      - name: Run tests
-        if: matrix.goos == 'linux' && matrix.goarch == 'amd64'
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - if: matrix.target == 'linux-amd64'
         run: make test
-
-      - name: Build binary
+      - name: Build and smoke test the unpacked binary
+        env:
+          TARGET: ${{ matrix.target }}
         run: |
-          VERSION=$(cat VERSION)
-          COMMIT=$(git rev-parse HEAD)
-          BUILD_DATE=$(date -u '+%Y-%m-%d_%H:%M:%S')
-          
-          # Env
-          if [ "${{ matrix.goos }}" = "linux" ] && [ "${{ matrix.goarch }}" = "arm64" ]; then
-            export CC=aarch64-linux-gnu-gcc
-            export CXX=aarch64-linux-gnu-g++
-            export CGO_CFLAGS="-I${PCAP_PATH}/include"
-            export CGO_LDFLAGS="-L${PCAP_PATH}/lib -lpcap"
-          fi
-          
-          # Build
-          CGO_ENABLED=${{ matrix.cgo }} GOOS=${{ matrix.goos }} GOARCH=${{ matrix.goarch }} go build \
-            -ldflags="-s -w -X 'github.com/packetd/packetd/common.buildVersion=${VERSION}' -X 'github.com/packetd/packetd/common.buildTime=${BUILD_DATE}' -X 'github.com/packetd/packetd/common.buildHash=${COMMIT}'" \
-            -o packetd .
-
-      - name: Create archive
-        run: |
-          VERSION=$(cat VERSION)
-          archive_name="packetd-${VERSION}-${{ matrix.goos }}-${{ matrix.goarch }}"
-          tar -czf "${archive_name}.tar.gz" packetd
-
-      - name: Upload artifacts
-        uses: actions/upload-artifact@v4
+          test "$(go env GOOS)-$(go env GOARCH)" = "$TARGET"
+          make build
+          archive="packetd-$(cat VERSION)-$TARGET.tar.gz"
+          tar -czf "$archive" packetd
+          tar -xzf "$archive" -C "$RUNNER_TEMP"
+          "$RUNNER_TEMP/packetd" version | grep -F "$GITHUB_SHA"
+          "$RUNNER_TEMP/packetd" --help
+          shasum -a 256 "$archive" > "$archive.sha256"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: archive-${{ matrix.goos }}-${{ matrix.goarch }}
-          path: packetd-*.tar.gz
+          name: archive-${{ matrix.target }}
+          path: packetd-*.tar.gz*
+          if-no-files-found: error
 
-  release:
+  verify:
     needs: build
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
-      - name: Download artifacts
-        uses: actions/download-artifact@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           pattern: archive-*
           merge-multiple: true
-
-      - name: Create Release
-        uses: softprops/action-gh-release@v1
+          path: dist
+      - name: Check all archives
+        run: |
+          version=$(cat VERSION)
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then test "$GITHUB_REF_NAME" = "$version"; fi
+          cd dist
+          for target in linux-amd64 linux-arm64 darwin-amd64 darwin-arm64; do
+            sha256sum -c "packetd-$version-$target.tar.gz.sha256"
+          done
+          cat *.sha256 > SHA256SUMS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          files: |
-            packetd-*.tar.gz
-          generate_release_notes: true
-          draft: false
-          prerelease: false
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          name: verified-release
+          path: |
+            dist/*.tar.gz
+            dist/SHA256SUMS
+          if-no-files-found: error
+
+  publish:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: verify
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: verified-release
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha256sum -c SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes *.tar.gz SHA256SUMS
