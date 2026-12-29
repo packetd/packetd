@@ -549,3 +549,24 @@ func TestDecodeFailed(t *testing.T) {
 		})
 	}
 }
+
+func TestDatagramIsolation(t *testing.T) {
+	d := NewDecoder(socket.Tuple{}, 0, common.NewOptions())
+	defer d.Free()
+	q := buildQuestionMessage(dnsmessage.Question{Name: dnsmessage.MustNewName("demo.test."), Type: dnsmessage.TypeA, Class: dnsmessage.ClassINET})
+	// An unknown answer declares four bytes but carries none.
+	truncated := []byte{0, 1, 128, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0xff, 0xfe, 0, 1, 0, 0, 0, 0, 0, 4}
+	_, err := d.Decode(zerocopy.NewBuffer(truncated), time.Time{})
+	assert.Error(t, err)
+	for _, data := range [][]byte{q, make([]byte, 12)} {
+		rows, err := d.Decode(zerocopy.NewBuffer(data), time.Time{})
+		if !assert.NoError(t, err) || !assert.Len(t, rows, 1) {
+			return
+		}
+		req := rows[0].Obj.(*Request)
+		assert.Equal(t, len(data), req.Size)
+		if len(data) == 12 {
+			assert.Empty(t, req.Message.QuestionSec.Name)
+		}
+	}
+}

@@ -216,7 +216,8 @@ func (d *decoder) decodeHeader(b []byte) error {
 		return err
 	}
 
-	d.drainBytes += len(b) // 记录请求字节数
+	d.drainBytes = len(b) // 记录请求字节数
+	*d.msg = Message{}
 	d.msg.Header = Header{
 		ID:       header.ID,
 		OpCode:   matchOpCodeName(header.OpCode),
@@ -257,6 +258,9 @@ func (d *decoder) decodeQuestion() error {
 			break
 		}
 
+		if err != nil {
+			return err
+		}
 		d.msg.QuestionSec.Name = q.Name.String()
 		d.msg.QuestionSec.Type = matchTypeName(q.Type)
 		if err := d.p.SkipAllQuestions(); err != nil {
@@ -351,7 +355,10 @@ func (d *decoder) decodeResourceRecord(t dnsmessage.Type) (string, bool, error) 
 
 	default:
 		unknown = true
-		_, _ = d.p.UnknownResource()
+		// A malformed resource does not advance the parser. Stop this datagram.
+		if _, err := d.p.UnknownResource(); err != nil {
+			return "", true, err
+		}
 	}
 
 	return s, unknown, nil
@@ -401,8 +408,11 @@ type Answer struct {
 func (d *decoder) decodeAnswer() error {
 	for {
 		h, err := d.p.AnswerHeader()
-		if err != nil || errors.Is(err, dnsmessage.ErrSectionDone) {
+		if errors.Is(err, dnsmessage.ErrSectionDone) {
 			break
+		}
+		if err != nil {
+			return err
 		}
 
 		answer := Answer{
@@ -438,8 +448,11 @@ type Authority struct {
 func (d *decoder) decodeAuthority() error {
 	for {
 		h, err := d.p.AuthorityHeader()
-		if err != nil || errors.Is(err, dnsmessage.ErrSectionDone) {
+		if errors.Is(err, dnsmessage.ErrSectionDone) {
 			break
+		}
+		if err != nil {
+			return err
 		}
 
 		record, unknown, err := d.decodeResourceRecord(h.Type)
@@ -474,8 +487,11 @@ type Additional struct {
 func (d *decoder) decodeAdditional() error {
 	for {
 		h, err := d.p.Additional()
-		if err != nil || errors.Is(err, dnsmessage.ErrSectionDone) {
+		if errors.Is(err, dnsmessage.ErrSectionDone) {
 			break
+		}
+		if err != nil {
+			return err
 		}
 
 		additional := Additional{
