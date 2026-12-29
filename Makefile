@@ -2,6 +2,7 @@ GO ?= go
 SHELL = bash
 PKG = github.com/packetd/packetd
 
+COMMIT ?= $(shell git rev-parse HEAD)
 VERSION := $(shell cat VERSION)
 
 .PHONY: help
@@ -41,10 +42,48 @@ build:
 	-s -w \
 	-X $(PKG)/common.buildVersion=$(VERSION) \
 	-X $(PKG)/common.buildTime=$(shell date -u '+%Y-%m-%d_%I:%M:%S%p') \
-	-X $(PKG)/common.buildHash=$(shell git rev-parse HEAD)" \
+	-X $(PKG)/common.buildHash=$(COMMIT)" \
 	-o packetd .
 
 .PHONY: push-images
 push-images:
 	docker build -t packetd/packetd:$(VERSION) .
 	docker push packetd/packetd:$(VERSION)
+
+FUZZ_TIME ?= 15s
+STRESS_TIME ?= 10s
+BENCH_COUNT ?= 5
+.PHONY: test-race test-fuzz test-stability test-replay test-e2e test-observability benchmark verify verify-docs verify-config
+
+test-race:
+	$(GO) test -race -count=1 ./...
+
+test-fuzz:
+	@set -e; for target in HTTP HTTP2 DNS; do \
+		$(GO) test ./tests/quality -run '^$$' -fuzz "^Fuzz$$target$$" -fuzztime=$(FUZZ_TIME) -parallel=2; \
+	done
+
+test-stability:
+	PACKETD_STRESS=1 STRESS_TIME=$(STRESS_TIME) $(GO) test -count=1 -v -run Stability -timeout 15m ./tests/quality
+
+test-replay: build
+	PACKETD_BIN="$(CURDIR)/packetd" $(GO) test -count=1 -v -run TestReplay ./tests/integration
+
+test-e2e: build
+	PACKETD_BIN="$(CURDIR)/packetd" PACKETD_LIVE=1 $(GO) test -count=1 -v -run TestLive ./tests/integration
+
+test-observability: test-e2e
+
+benchmark:
+	$(GO) test -run '^$$' -bench BenchmarkDecode -benchmem -count=$(BENCH_COUNT) ./tests/quality
+
+verify-config:
+	$(GO) test -run TestExamples ./tests/quality
+
+verify-docs: verify-config
+	python3 tests/links.py
+
+verify: test verify-docs test-replay
+	$(GO) mod tidy -diff
+	$(GO) mod verify
+	git diff --check
