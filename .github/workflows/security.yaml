@@ -1,0 +1,53 @@
+name: Security
+on:
+  workflow_dispatch:
+  push:
+    branches: [master, 'ci/**']
+  pull_request:
+    branches: [master]
+  schedule:
+    - cron: '25 4 * * 1'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.7 -shellcheck=""
+      - name: Compare reachable Go advisories with the base revision
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || 'origin/master' }}
+        shell: bash
+        run: |
+          go install golang.org/x/vuln/cmd/govulncheck@v1.1.4
+          git worktree add --detach "$RUNNER_TEMP/base" "$(git merge-base HEAD "$BASE")"
+          scan() {
+            govulncheck -format=json ./... > "$1.json"
+            jq -r 'select(.finding.trace[0].function != null) | .finding.osv' "$1.json" | LC_ALL=C sort -u > "$1.ids"
+          }
+          (cd "$RUNNER_TEMP/base" && scan "$GITHUB_WORKSPACE/base")
+          scan head
+          echo "### Reachable advisories (including pre-existing)" >> "$GITHUB_STEP_SUMMARY"
+          cat head.ids >> "$GITHUB_STEP_SUMMARY"
+          LC_ALL=C comm -13 base.ids head.ids | tee new.ids
+          test ! -s new.ids
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: vulnerability-report
+          path: |
+            base.json
+            head.json
+            new.ids
