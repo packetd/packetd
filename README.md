@@ -158,6 +158,7 @@ packetd 遵循了 Prometheus 以及 OpenTelemetry 社区的 metrics/traces 设�
 
 * [快速上手](./docs/quickstart.md)
 * [架构设计](./docs/design.md)
+* [自动化测试与 CI](./docs/testing.md)
 * [配置选项](./cmd/static/packetd.reference.yaml)
 * [可观测数据](./docs/observability.md)
 * [API](./docs/api.md)
