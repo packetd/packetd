@@ -20,6 +20,7 @@ import (
 	_ "github.com/packetd/packetd/processor/roundtripstometrics"
 	_ "github.com/packetd/packetd/processor/roundtripstotraces"
 	_ "github.com/packetd/packetd/protocol/pamqp"
+	_ "github.com/packetd/packetd/protocol/pbolt"
 	_ "github.com/packetd/packetd/protocol/pdns"
 	_ "github.com/packetd/packetd/protocol/pgrpc"
 	_ "github.com/packetd/packetd/protocol/phttp"

@@ -122,6 +122,7 @@ packetd 支持 `watch` 和 `agent` 两种运行模式。
 packetd 支持的应用层协议列表。
 
 - amqp
+- bolt (V1/V2, SOFA RPC)
 - dns
 - grpc
 - http
@@ -131,6 +132,23 @@ packetd 支持的应用层协议列表。
 - mysql
 - postgresql
 - redis
+
+### Bolt / SOFA RPC
+
+指定明文 Bolt 服务端口，以下示例监听 macOS 回环网卡：
+
+```sh
+packetd watch --ifaces lo0 --no-promisc --proto 'bolt;12200' --console
+```
+
+支持 Bolt V1、V2 与可选 CRC32。按连接和 RequestID 配对，忽略心跳和单向调用。
+Service 优先取 `service`，其次取 `sofa_head_target_service`，Method 取 `sofa_head_method_name`。
+Size 为正文长度（字节），Timeout 单位为毫秒，Codec 为线上编码编号。
+不保存正文或完整 Header。Status 是 Bolt 响应码，未解析业务正文时 BusinessStatus 为 `unknown`。
+
+每个连接最多保留 4096 个待匹配 ID，按抓包时间保留 60 秒。单帧上限为 64 MiB。
+可在具备抓包权限的本机运行 `make build` 和 `python3 protocol/pbolt/testdata/loopback.py ./packetd lo0`
+验证回环流量（Linux 使用 `lo`）。
 
 ## 🔍 Observability
 
