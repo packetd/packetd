@@ -203,8 +203,10 @@ func TestMatcher(t *testing.T) {
 	}
 	m.Match(a)
 	m.Match(a)
-	if m.Match(rsp(1, now)) != nil || m.Match(rsp(1, now)) != nil {
-		t.Fatal("ambiguous match")
+	for i := 1; i <= 2; i++ {
+		if m.Match(rsp(1, now)) != nil {
+			t.Fatalf("ambiguous match on response %d", i)
+		}
 	}
 	m.Match(b)
 	if m.Match(rsp(2, now.Add(pendingTTL))) != nil || len(m.byID) != 0 {
