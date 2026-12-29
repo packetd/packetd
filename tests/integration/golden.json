@@ -1,0 +1,7 @@
+{
+  "http": {"Request.Method":"GET","Request.Path":"/probe","Response.StatusCode":200,"Response.Size":4},
+  "http2": {"Request.StreamID":1,"Request.Path":"/health","Response.Status":"204"},
+  "grpc": {"Request.StreamID":1,"Request.Service":"demo.Health.Check","Response.Status":"200"},
+  "redis": {"Request.Command":"GET","Response.DataType":"BulkStrings","Response.Size":4},
+  "dns": {"Request.Message.Header.ID":4660,"Response.Message.Header.Status":"NameError"}
+}
