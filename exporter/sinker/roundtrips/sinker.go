@@ -78,11 +78,11 @@ func (s *Sinker) Sink(data any) error {
 	if !ok {
 		return nil
 	}
-	b, err := socket.JSONMarshalRoundTrip(rt)
+	b, err := socket.JSONMarshalRoundTripLine(rt)
 	if err != nil {
 		return err
 	}
-	return s.SinkJSON(append(b, '\n'))
+	return s.SinkJSON(b)
 }
 
 // SinkJSON accepts one immutable line including its delimiter. The caller

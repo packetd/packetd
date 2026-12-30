@@ -40,6 +40,19 @@ func BenchmarkSpanStages(b *testing.B) {
 			span.CopyTo(ptrace.NewSpan())
 		}
 	})
+	for _, mode := range []string{"ConvertAndCopy", "ConvertAndMove"} {
+		b.Run(mode, func(b *testing.B) {
+			for b.Loop() {
+				src := conv.Convert(rt)
+				dst := ptrace.NewSpan()
+				if mode == "ConvertAndMove" {
+					src.MoveTo(dst)
+				} else {
+					src.CopyTo(dst)
+				}
+			}
+		})
+	}
 	for range 100 {
 		span.CopyTo(spans.AppendEmpty())
 	}

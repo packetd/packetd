@@ -46,19 +46,29 @@ func ValidRoundTripTime(start, end time.Time) bool {
 	return !start.IsZero() && !end.Before(start)
 }
 
-func JSONMarshalRoundTrip(rt RoundTrip) ([]byte, error) {
-	type R struct {
-		Proto    L7Proto
-		Request  any
-		Response any
-		Duration string
-	}
-	return json.Marshal(R{
+type roundTripJSON struct {
+	Proto    L7Proto
+	Request  any
+	Response any
+	Duration string
+}
+
+func describeRoundTrip(rt RoundTrip) roundTripJSON {
+	return roundTripJSON{
 		Proto:    rt.Proto(),
 		Request:  rt.Request(),
 		Response: rt.Response(),
 		Duration: rt.Duration().String(),
-	})
+	}
+}
+
+func JSONMarshalRoundTrip(rt RoundTrip) ([]byte, error) {
+	return json.Marshal(describeRoundTrip(rt))
+}
+
+// JSONMarshalRoundTripLine includes a single trailing LF for JSONL output.
+func JSONMarshalRoundTripLine(rt RoundTrip) ([]byte, error) {
+	return json.MarshalLine(describeRoundTrip(rt))
 }
 
 // L4Packet 表示 4 层网络数据包

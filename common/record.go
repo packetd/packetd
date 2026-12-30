@@ -33,7 +33,8 @@ type MetricsData struct {
 }
 
 // SpanConverter builds a span synchronously from a decoded round trip.
-// Queues only retain the resulting span, never the input pair.
+// Each call transfers a fresh, mutable span to the caller. Queues retain
+// only that result and never the input pair.
 type SpanConverter interface {
 	Convert(socket.RoundTrip) ptrace.Span
 }

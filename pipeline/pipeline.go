@@ -27,67 +27,65 @@ type Config struct {
 
 type Configs []Config
 
-type Pipeline struct {
-	configs Configs
-	psmgr   *processor.Manager
-}
-
-func New(conf *confengine.Config) (*Pipeline, error) {
-	configs, err := loadPipeline(conf)
-	if err != nil {
-		return nil, err
-	}
-
-	psmgr, err := processor.NewManager(conf)
-	if err != nil {
-		return nil, err
-	}
-	return &Pipeline{
-		configs: configs,
-		psmgr:   psmgr,
-	}, nil
-}
-
-func (p *Pipeline) Range(src *common.Record, f func(dst *common.Record)) {
-	p.RangeWithTraces(src, f, nil)
-}
-
 type traceProcessor interface {
 	TraceConverter(socket.L7Proto) common.SpanConverter
 }
 
-// RangeWithTraces lets an exporter admit a supported trace before conversion.
-// Range and processors that emit ordinary records keep their eager contract.
-func (p *Pipeline) RangeWithTraces(src *common.Record, f func(*common.Record), trace func(socket.RoundTrip, common.SpanConverter)) {
-	for i := 0; i < len(p.configs); i++ {
-		for _, name := range p.configs[i].Processors {
-			ps, ok := p.psmgr.Get(name)
-			if !ok {
-				continue
-			}
-			if tp, ok := ps.(traceProcessor); ok && trace != nil {
-				if rt, ok := src.Data.(socket.RoundTrip); ok {
-					if converter := tp.TraceConverter(rt.Proto()); converter != nil {
-						trace(rt, converter)
-					}
-				}
-				continue
-			}
-			r, err := ps.Process(src)
-			if err != nil {
-				continue
-			}
-			if r != nil {
-				f(r)
-			}
-		}
-	}
+type step struct {
+	processor processor.Processor
+	traces    traceProcessor
 }
 
-func loadPipeline(conf *confengine.Config) (Configs, error) {
+type Pipeline struct{ steps []step }
+
+func New(conf *confengine.Config) (*Pipeline, error) {
 	var configs Configs
 	if err := conf.UnpackChild("pipeline", &configs); err != nil {
 		return nil, err
 	}
-	return configs, nil
+	mgr, err := processor.NewManager(conf)
+	if err != nil {
+		return nil, err
+	}
+	// Resolve the configured order once, including repeated processors.
+	p := new(Pipeline)
+	for _, cfg := range configs {
+		for _, name := range cfg.Processors {
+			if ps, ok := mgr.Get(name); ok {
+				tp, _ := ps.(traceProcessor)
+				p.steps = append(p.steps, step{processor: ps, traces: tp})
+			}
+		}
+	}
+	return p, nil
+}
+
+func (s step) emit(src *common.Record, f func(*common.Record)) {
+	if r, err := s.processor.Process(src); err == nil && r != nil {
+		f(r)
+	}
+}
+
+func (p *Pipeline) Range(src *common.Record, f func(*common.Record)) {
+	for _, s := range p.steps {
+		s.emit(src, f)
+	}
+}
+
+// ProcessRoundTrip defers span conversion to the exporter's admission
+// policy. Only ordinary processors need a record wrapper.
+func (p *Pipeline) ProcessRoundTrip(rt socket.RoundTrip, f func(*common.Record), trace func(socket.RoundTrip, common.SpanConverter)) {
+	var record *common.Record
+	for _, s := range p.steps {
+		if s.traces != nil && trace != nil {
+			if conv := s.traces.TraceConverter(rt.Proto()); conv != nil {
+				trace(rt, conv)
+			}
+			continue
+		}
+		if record == nil {
+			record = common.NewRecord(common.RecordRoundTrips, rt)
+		}
+		s.emit(record, f)
+	}
 }

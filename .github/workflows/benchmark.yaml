@@ -68,7 +68,7 @@ jobs:
           go install golang.org/x/perf/cmd/benchstat@v0.0.0-20250515181355-8f5f3abfb71a
           benchstat dist/observability/bench.txt | tee dist/observability/summary.txt
           benchstat dist/observability/output.txt | tee dist/observability/output-summary.txt
-          test "$(grep -c '^Benchmark' dist/observability/output.txt)" = 110
+          test "$(grep -c '^Benchmark' dist/observability/output.txt)" = 130
           {
             echo '~~~'
             cat dist/observability/{series,summary,output-summary}.txt

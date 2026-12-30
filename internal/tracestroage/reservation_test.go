@@ -108,3 +108,41 @@ func TestCloseDuringConversion(t *testing.T) {
 		})
 	}
 }
+
+func TestPackingSeparatesOwnedAndSharedSpans(t *testing.T) {
+	for _, drop := range []bool{false, true} {
+		s := NewQueue(3, time.Hour, 8, drop)
+		shared := ptrace.NewSpan()
+		shared.SetName("shared")
+		shared.Attributes().PutStr("key", "original")
+		for i := range 2 {
+			owned := ptrace.NewSpan()
+			owned.SetName("owned")
+			owned.Attributes().PutInt("batch", int64(i))
+			require.Equal(t, Queued, s.Push(shared))
+			require.Equal(t, Queued, s.PushLazy(func() (ptrace.Span, bool) { return owned, true }))
+			require.Equal(t, Queued, s.Push(shared))
+			select {
+			case batch := <-s.Pop():
+				spans := batch.ResourceSpans().At(0).ScopeSpans().At(0).Spans()
+				require.Equal(t, 3, spans.Len())
+				require.Equal(t, "owned", spans.At(1).Name())
+				v, ok := spans.At(1).Attributes().Get("batch")
+				require.True(t, ok)
+				require.Equal(t, int64(i), v.Int())
+				require.Empty(t, owned.Name())
+				spans.At(0).SetName("changed")
+				spans.At(0).Attributes().PutStr("key", "changed")
+				require.Equal(t, "shared", spans.At(2).Name())
+				require.Equal(t, "shared", shared.Name())
+				orig, ok := shared.Attributes().Get("key")
+				require.True(t, ok)
+				require.Equal(t, "original", orig.Str())
+			case <-time.After(2 * time.Second):
+				t.Fatal("packer stalled")
+			}
+		}
+		s.Finish()
+		s.Close()
+	}
+}

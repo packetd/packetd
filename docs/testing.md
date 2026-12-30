@@ -100,7 +100,7 @@ DNS 每个连接保留至多 64 个候选查询，在一分钟的采集时间内
 - `visible_p99_ms` 按每 16 笔为一组，测量从开始发送这组请求到看到累计协议计数到达对应阈值的时间。每 2 ms 轮询，包含内核抓包缓冲和 HTTP 读取，多个消费者可能乱序完成。该值不表示单条解码延迟。
 - 输出计数含恢复探测，耗时不含恢复探测。丢弃保护的是未阻塞的出口，需和实际交付量一起看。`Robustness` 将 10 轮原始值和中位数汇总存入 `export-pressure`。仅对计数、隔离、恢复及覆盖范围做强制检查，耗时先观察。`Integration` 另建带竞态检测的进程重跑回放和停读测试，竞态检测期间的时间不做性能比较。
 
-`make benchmark-output` 使用解码完成的 HTTP 请求响应，分别测量关闭输出、慢订阅、文件、两者同时开启、异步文件、异步文件加订阅、Trace 关闭与队列满的成本。文件基准包含结束排空。另测 Span 转换、复制和每批 100 条的 protobuf 编码。下载 `observability-benchmark` 中的 `output.txt` 和 `output-summary.txt` 查看结果。
+`make benchmark-output` 使用解码完成的 HTTP 请求响应，分别测量关闭输出、慢订阅、文件、两者同时开启、异步文件、异步文件加订阅、Trace 关闭与队列满的成本。文件基准包含结束排空。另测 Span 转换、复制、转移所有权和每批 100 条的 protobuf 编码。下载 `observability-benchmark` 中的 `output.txt` 和 `output-summary.txt` 查看结果。
 
 `Benchmark` 单独运行 [gRPC 指标](../processor/roundtripstometrics/grpc_benchmark_test.go)和 [Trace 导出](../exporter/trace_benchmark_test.go)基准，下载 `observability-benchmark` 查看原始数据。后者使用内存接收端，真实网络影响看 `Robustness` 的 `TestTracePressure` 日志。比较正常、阻塞和丢弃模式时同时核对接收量、Span 丢弃和内核丢包，不能把主动丢弃带来的时间差计作解析加速。
 

@@ -24,7 +24,6 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/packetd/packetd/common"
 	"github.com/packetd/packetd/internal/pubsub"
 )
 
@@ -121,7 +120,7 @@ func TestWatchStopsOnCancelOrWriteFailure(t *testing.T) {
 
 func TestPublishSkipsEncodingWithoutSubscribers(t *testing.T) {
 	c := &Controller{rtBus: pubsub.New()}
-	record := common.NewRecord(common.RecordRoundTrips, numberedCall(42))
+	record := numberedCall(42)
 	publish := func() { c.publish(record) }
 	require.Zero(t, testing.AllocsPerRun(100, publish))
 	q := c.rtBus.Subscribe(1)

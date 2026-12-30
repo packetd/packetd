@@ -44,7 +44,9 @@ func TestTraceAdmissionPreservesMetricsAndRange(t *testing.T) {
     config: {}
 pipeline:
   - name: test
-    processors: [roundtripstotraces, roundtripstometrics]
+    processors: [roundtripstotraces, missing, roundtripstometrics]
+  - name: repeat
+    processors: [roundtripstotraces]
 `))
 	require.NoError(t, err)
 	p, err := pipeline.New(cfg)
@@ -58,7 +60,7 @@ pipeline:
 		}
 	}
 	p.Range(src, emit)
-	require.Equal(t, []common.RecordType{common.RecordTraces, common.RecordMetrics}, got)
+	require.Equal(t, []common.RecordType{common.RecordTraces, common.RecordMetrics, common.RecordTraces}, got)
 	got = nil
 	candidates := 0
 	skip := func(rt socket.RoundTrip, conv common.SpanConverter) {
@@ -66,8 +68,8 @@ pipeline:
 		require.NotNil(t, conv)
 		candidates++
 	}
-	p.RangeWithTraces(src, emit, skip)
-	p.RangeWithTraces(common.NewRecord(common.RecordRoundTrips, testPair{"unsupported"}), emit, skip)
-	require.Equal(t, 1, candidates)
+	p.ProcessRoundTrip(src.Data.(socket.RoundTrip), emit, skip)
+	p.ProcessRoundTrip(testPair{"unsupported"}, emit, skip)
+	require.Equal(t, 2, candidates)
 	require.Equal(t, []common.RecordType{common.RecordMetrics}, got)
 }

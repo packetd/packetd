@@ -14,11 +14,23 @@
 package json
 
 import (
+	"bytes"
+
 	gojson "github.com/goccy/go-json"
 )
 
 func Marshal(v interface{}) ([]byte, error) {
 	return gojson.Marshal(v)
+}
+
+// MarshalLine copies the encoder's complete line into independently
+// owned storage. The encoded value and LF never need a second copy.
+func MarshalLine(v any) ([]byte, error) {
+	var buf bytes.Buffer
+	if err := gojson.NewEncoder(&buf).Encode(v); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
 }
 
 func Unmarshal(data []byte, v interface{}) error {

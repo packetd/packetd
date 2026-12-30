@@ -32,6 +32,12 @@ const (
 	Skipped
 )
 
+// Push accepts shared spans. A lazy builder transfers exclusive ownership.
+type queuedSpan struct {
+	span  ptrace.Span
+	owned bool
+}
+
 type Storage struct {
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -41,7 +47,7 @@ type Storage struct {
 	done     chan struct{}
 
 	out      chan ptrace.Traces
-	in       chan ptrace.Span
+	in       chan queuedSpan
 	batch    int
 	interval time.Duration
 	// Each token represents one conversion in progress or span waiting in the input queue.
@@ -65,7 +71,7 @@ func NewQueue(batch int, interval time.Duration, capacity int, dropNewest bool) 
 		done:     make(chan struct{}),
 		batch:    batch,
 		interval: interval,
-		in:       make(chan ptrace.Span, capacity),
+		in:       make(chan queuedSpan, capacity),
 		out:      make(chan ptrace.Traces, 1),
 	}
 	if dropNewest {
@@ -86,15 +92,20 @@ func (s *Storage) Capacity() int { return cap(s.in) }
 
 func (s *Storage) Push(span ptrace.Span) PushResult {
 	if s.slots == nil {
-		return s.enqueue(span)
+		return s.enqueue(queuedSpan{span: span})
 	}
-	return s.PushLazy(func() (ptrace.Span, bool) { return span, true })
+	return s.push(func() (ptrace.Span, bool) { return span, true }, false)
 }
 
-// PushLazy builds in the caller, outside all queue locks. Reserve real
-// capacity before conversion in drop mode. The packer returns the credit
-// on receive. An aborted build, panic or concurrent shutdown returns it here.
+// PushLazy builds in the caller, outside all queue locks. A successful
+// builder must return a new mutable span that it will not reuse.
 func (s *Storage) PushLazy(build func() (ptrace.Span, bool)) PushResult {
+	return s.push(build, true)
+}
+
+// In drop mode the packer returns one reserved slot on receive.
+// An aborted build, panic or concurrent shutdown returns it here.
+func (s *Storage) push(build func() (ptrace.Span, bool), owned bool) PushResult {
 	s.mu.RLock()
 	closed := s.finished || s.ctx.Err() != nil
 	s.mu.RUnlock()
@@ -118,12 +129,12 @@ func (s *Storage) PushLazy(build func() (ptrace.Span, bool)) PushResult {
 	if !ok {
 		return Skipped
 	}
-	result := s.enqueue(span)
+	result := s.enqueue(queuedSpan{span: span, owned: owned})
 	committed = result == Queued
 	return result
 }
 
-func (s *Storage) enqueue(span ptrace.Span) PushResult {
+func (s *Storage) enqueue(span queuedSpan) PushResult {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	if s.finished || s.ctx.Err() != nil {
@@ -157,7 +168,7 @@ func (s *Storage) Pop() <-chan ptrace.Traces {
 	return s.out
 }
 
-func (s *Storage) sendOut(data []ptrace.Span) {
+func (s *Storage) sendOut(data []queuedSpan) {
 	traces := ptrace.NewTraces()
 	resourceSpans := traces.ResourceSpans().AppendEmpty()
 
@@ -168,9 +179,14 @@ func (s *Storage) sendOut(data []ptrace.Span) {
 	resources.PutStr("telemetry.sdk.language", "golang")
 
 	spans := resourceSpans.ScopeSpans().AppendEmpty().Spans()
-	for i := 0; i < len(data); i++ {
-		span := spans.AppendEmpty()
-		data[i].CopyTo(span)
+	spans.EnsureCapacity(len(data))
+	for _, item := range data {
+		dst := spans.AppendEmpty()
+		if item.owned {
+			item.span.MoveTo(dst)
+		} else {
+			item.span.CopyTo(dst)
+		}
 	}
 	select {
 	case s.out <- traces:
@@ -184,7 +200,15 @@ func (s *Storage) pack() {
 	ticker := time.NewTicker(s.interval)
 	defer ticker.Stop()
 
-	data := make([]ptrace.Span, 0, s.batch)
+	data := make([]queuedSpan, 0, min(s.batch, 1024))
+	flush := func() {
+		if len(data) == 0 {
+			return
+		}
+		s.sendOut(data)
+		clear(data)
+		data = data[:0]
+	}
 	for {
 		select {
 		case <-s.ctx.Done():
@@ -192,9 +216,7 @@ func (s *Storage) pack() {
 
 		case span, ok := <-s.in:
 			if !ok {
-				if len(data) > 0 {
-					s.sendOut(data)
-				}
+				flush()
 				return
 			}
 			if s.slots != nil {
@@ -202,15 +224,11 @@ func (s *Storage) pack() {
 			}
 			data = append(data, span)
 			if len(data) >= s.batch {
-				s.sendOut(data)
-				data = make([]ptrace.Span, 0, s.batch)
+				flush()
 			}
 
 		case <-ticker.C:
-			if len(data) > 0 {
-				s.sendOut(data)
-				data = make([]ptrace.Span, 0, s.batch)
-			}
+			flush()
 		}
 	}
 }

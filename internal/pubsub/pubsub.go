@@ -109,6 +109,8 @@ func (ch *channel) Close() {
 type PubSub struct {
 	mut    sync.RWMutex
 	queues map[string]Queue
+	// Most workers only need the zero-subscriber fast path.
+	count atomic.Int64
 }
 
 func New() *PubSub {
@@ -118,10 +120,7 @@ func New() *PubSub {
 }
 
 func (p *PubSub) Num() int {
-	p.mut.RLock()
-	defer p.mut.RUnlock()
-
-	return len(p.queues)
+	return int(p.count.Load())
 }
 
 func (p *PubSub) Subscribe(size int) Queue { return p.TrySubscribe(size, 0) }
@@ -135,6 +134,7 @@ func (p *PubSub) TrySubscribe(size, limit int) Queue {
 	}
 	ch := newChannel(size)
 	p.queues[ch.ID()] = ch
+	p.count.Store(int64(len(p.queues)))
 	return ch
 }
 
@@ -155,4 +155,5 @@ func (p *PubSub) Unsubscribe(q Queue) {
 	defer p.mut.Unlock()
 
 	delete(p.queues, q.ID())
+	p.count.Store(int64(len(p.queues)))
 }

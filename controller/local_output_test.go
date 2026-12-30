@@ -99,3 +99,15 @@ func TestWatchLimit(t *testing.T) {
 	require.Equal(t, http.StatusServiceUnavailable, w.Code)
 	require.Equal(t, 64, c.rtBus.Num())
 }
+
+func TestInactiveOutputPathDoesNotAllocate(t *testing.T) {
+	for _, processors := range []string{"[]", "[roundtripstotraces]"} {
+		cfg, err := confengine.LoadContent([]byte("processor:\n  - name: roundtripstotraces\n    config: {}\npipeline:\n  - name: test\n    processors: " + processors + "\n"))
+		require.NoError(t, err)
+		pl, err := pipeline.New(cfg)
+		require.NoError(t, err)
+		c := &Controller{rtBus: pubsub.New(), exp: &exporter.Exporter{}, pl: pl}
+		rt := outputPair()
+		require.Zero(t, testing.AllocsPerRun(100, func() { c.consumeRoundTrip(rt) }))
+	}
+}
