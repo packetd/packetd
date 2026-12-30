@@ -106,6 +106,11 @@ server.pprof: true
 
 # ========== controller configuration ==========
 #
+# 已配对的请求和响应共用阻塞队列。0 沿用 2 倍逻辑 CPU 数。
+# 队列容量和消费者数量可以分别设置，不改变抓包与重组顺序。
+controller.roundTripQueueSize: 0
+controller.roundTripWorkers: 0
+
 controller.layer4Metrics:
   # Default: false
   # enabled 是否上报 Layer4 指标
@@ -346,6 +351,17 @@ exporter.roundtrips:
   # Default: false
   # console 是否输出到标准输出
   console: false
+
+  # 默认同步写。开启异步后，单个写协程按入队顺序批量写出。
+  async: false
+  # 排队上限同时约束条数和 JSON 字节数（含换行）。超限单行会被拒绝并计数。
+  queueSize: 8192
+  maxQueueBytes: 16777216
+  # block 等待空间。只有 async: true 可选 drop_newest，队列满时丢弃新行。
+  queueFullPolicy: block
+  # 满足条数、256 KiB、等待时间任一条件时开始写入，退出时排空。
+  batchSize: 256
+  flushInterval: 100ms
 
   # Default: 'packetd.roundtrips'
   # filename 输出文件

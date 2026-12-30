@@ -32,12 +32,13 @@ type Exporter struct {
 	cancel context.CancelFunc
 	conf   Config
 
-	workers      sync.WaitGroup
-	shutdown     sync.Once
-	traceDrain   sync.Once
-	traceStop    sync.Once
-	traceTimer   *time.Timer
-	pendingSpans atomic.Int64
+	workers        sync.WaitGroup
+	shutdown       sync.Once
+	traceDrain     sync.Once
+	traceStop      sync.Once
+	traceTimer     *time.Timer
+	pendingSpans   atomic.Int64
+	nextLocalError atomic.Int64
 	// Only the export worker records partial rejections. Cancellation can also affect producers.
 	rejectedSpans    int64
 	unconfirmedSpans atomic.Int64
@@ -143,15 +144,37 @@ func (e *Exporter) Export(record *common.Record) {
 		}
 
 	case common.RecordRoundTrips:
-		if !e.conf.RoundTrips.Enabled {
-			return
+		if rt, ok := record.Data.(socket.RoundTrip); ok {
+			e.ExportRoundTrip(rt, nil)
 		}
+	}
+}
 
-		data, ok := record.Data.(socket.RoundTrip)
-		if !ok {
-			return
-		}
-		if err := e.roundTripsSinker.Sink(data); err != nil {
+type jsonSink interface {
+	SinkJSON([]byte) error
+}
+
+func (e *Exporter) NeedsJSON() bool {
+	_, ok := e.roundTripsSinker.(jsonSink)
+	return ok
+}
+
+// ExportRoundTrip reuses JSON already produced for watch subscribers.
+// Custom sinks can continue to receive the original record.
+func (e *Exporter) ExportRoundTrip(rt socket.RoundTrip, line []byte) {
+	if e.roundTripsSinker == nil {
+		return
+	}
+	var err error
+	if s, ok := e.roundTripsSinker.(jsonSink); ok && line != nil {
+		err = s.SinkJSON(line)
+	} else {
+		err = e.roundTripsSinker.Sink(rt)
+	}
+	if err != nil {
+		now := time.Now().Unix()
+		next := e.nextLocalError.Load()
+		if now >= next && e.nextLocalError.CompareAndSwap(next, now+10) {
 			logger.Errorf("sink round trips failed: %v", err)
 		}
 	}
@@ -212,11 +235,11 @@ func (e *Exporter) Close() {
 		if e.metricsSinker != nil {
 			e.metricsSinker.Close()
 		}
-		if e.roundTripsSinker != nil {
-			e.roundTripsSinker.Close()
-		}
 		if e.tracesStorage != nil {
 			e.tracesStorage.Finish()
+		}
+		if e.roundTripsSinker != nil {
+			e.roundTripsSinker.Close()
 		}
 		e.workers.Wait()
 		if e.tracesStorage != nil {

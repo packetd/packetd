@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestPubSub(t *testing.T) {
@@ -55,4 +56,29 @@ func TestPubSub(t *testing.T) {
 
 	assert.Equal(t, int64(100), total.Load())
 	assert.Equal(t, 0, bus.Num())
+}
+
+func TestBoundedSubscribers(t *testing.T) {
+	bus := New()
+	slow := bus.TrySubscribe(1, 2)
+	fast := bus.TrySubscribe(1, 2)
+	require.Nil(t, bus.TrySubscribe(1, 2))
+	require.Zero(t, bus.Publish("one"))
+	for _, msg := range []string{"one", "two"} {
+		got, ok := fast.PopTimeout(time.Second)
+		require.True(t, ok)
+		require.Equal(t, msg, got)
+		if msg == "one" {
+			require.Equal(t, 1, bus.Publish("two"))
+		}
+	}
+	bus.Unsubscribe(slow)
+	require.NotNil(t, bus.TrySubscribe(1, 2))
+	var wg sync.WaitGroup
+	for range 16 {
+		wg.Add(1)
+		go func() { defer wg.Done(); fast.Push(1); fast.Close() }()
+	}
+	wg.Wait()
+	require.False(t, fast.Push(2))
 }

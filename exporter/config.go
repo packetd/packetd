@@ -99,15 +99,55 @@ func (mc *MetricsConfig) Validate() error {
 }
 
 type RoundTripsConfig struct {
-	Enabled    bool   `config:"enabled"`
-	Console    bool   `config:"console"`
-	Filename   string `config:"filename"`
-	MaxSize    int    `config:"maxSize"`
-	MaxBackups int    `config:"maxBackups"`
-	MaxAge     int    `config:"maxAge"`
+	Async           bool          `config:"async"`
+	QueueSize       int           `config:"queueSize"`
+	MaxQueueBytes   int           `config:"maxQueueBytes"`
+	QueueFullPolicy string        `config:"queueFullPolicy"`
+	BatchSize       int           `config:"batchSize"`
+	FlushInterval   time.Duration `config:"flushInterval"`
+	Enabled         bool          `config:"enabled"`
+	Console         bool          `config:"console"`
+	Filename        string        `config:"filename"`
+	MaxSize         int           `config:"maxSize"`
+	MaxBackups      int           `config:"maxBackups"`
+	MaxAge          int           `config:"maxAge"`
 }
 
-func (rc *RoundTripsConfig) Validate() {
+func (rc *RoundTripsConfig) Validate() error {
+	if rc.QueueSize < 0 || rc.QueueSize > 1<<20 {
+		return errors.New("exporter.roundtrips.queueSize must be between 0 and 1048576")
+	}
+	if rc.MaxQueueBytes < 0 || rc.MaxQueueBytes > 1<<30 {
+		return errors.New("exporter.roundtrips.maxQueueBytes must be between 0 and 1073741824")
+	}
+	if rc.BatchSize < 0 || rc.BatchSize > 65536 {
+		return errors.New("exporter.roundtrips.batchSize must be between 0 and 65536")
+	}
+	if rc.FlushInterval < 0 || rc.FlushInterval > time.Minute {
+		return errors.New("exporter.roundtrips.flushInterval must be between 0 and 1m")
+	}
+	switch rc.QueueFullPolicy {
+	case "", "block":
+		rc.QueueFullPolicy = "block"
+	case dropNewest:
+		if !rc.Async {
+			return errors.New("exporter.roundtrips.queueFullPolicy drop_newest requires async")
+		}
+	default:
+		return errors.New("exporter.roundtrips.queueFullPolicy must be block or drop_newest")
+	}
+	if rc.QueueSize == 0 {
+		rc.QueueSize = 8192
+	}
+	if rc.MaxQueueBytes == 0 {
+		rc.MaxQueueBytes = 16 << 20
+	}
+	if rc.BatchSize == 0 {
+		rc.BatchSize = 256
+	}
+	if rc.FlushInterval == 0 {
+		rc.FlushInterval = 100 * time.Millisecond
+	}
 	if rc.Filename == "" {
 		rc.Filename = "roundtrips.log"
 	}
@@ -120,4 +160,5 @@ func (rc *RoundTripsConfig) Validate() {
 	if rc.MaxBackups <= 0 {
 		rc.MaxBackups = 10
 	}
+	return nil
 }

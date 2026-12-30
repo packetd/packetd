@@ -40,6 +40,12 @@ func (numberedCall) Proto() socket.L7Proto   { return socket.L7ProtoHTTP2 }
 func (numberedCall) Duration() time.Duration { return time.Millisecond }
 
 func TestStopDrainsFileAndClosesPools(t *testing.T) {
+	for _, async := range []bool{false, true} {
+		t.Run(fmt.Sprintf("async=%t", async), func(t *testing.T) { testStopDrainsFile(t, async) })
+	}
+}
+
+func testStopDrainsFile(t *testing.T, async bool) {
 	dir := t.TempDir()
 	input := filepath.Join(dir, "empty.pcap")
 	output := filepath.Join(dir, "roundtrips.jsonl")
@@ -70,7 +76,11 @@ exporter:
   roundtrips:
     enabled: true
     filename: %q
-`, addr, input, output)))
+    async: %t
+    batchSize: 32
+    queueSize: 8
+    flushInterval: 1m
+`, addr, input, output, async)))
 	require.NoError(t, err)
 	c, err := New(cfg, "")
 	require.NoError(t, err)

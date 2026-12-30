@@ -94,7 +94,11 @@ func (c *Controller) routeWatch(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	stop := context.AfterFunc(c.ctx, cancel)
 	defer stop()
-	queue := c.rtBus.Subscribe(10)
+	queue := c.rtBus.TrySubscribe(10, 64)
+	if queue == nil {
+		http.Error(w, "watch subscriber limit reached", http.StatusServiceUnavailable)
+		return
+	}
 	defer c.rtBus.Unsubscribe(queue)
 
 	for i := 0; i < maxMessage; i++ {

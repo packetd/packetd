@@ -137,7 +137,7 @@ func New(conf *confengine.Config, configPath string) (_ *Controller, err error) 
 		return nil, err
 	}
 
-	rtCh := make(chan socket.RoundTrip, common.Concurrency())
+	rtCh := make(chan socket.RoundTrip, cfg.RoundTripQueueSize)
 	ctx, cancel := context.WithCancel(context.Background())
 	return &Controller{
 		ctx:            ctx,
@@ -166,7 +166,7 @@ func (c *Controller) startWorker(run func()) {
 func (c *Controller) Start() error {
 	c.setupServer()
 
-	for range common.Concurrency() {
+	for range c.cfg.RoundTripWorkers {
 		c.startWorker(c.consumeRoundTrips)
 	}
 	c.startWorker(c.removeExpiredConn)
@@ -301,6 +301,9 @@ func (c *Controller) removeExpiredConn() {
 }
 
 func (c *Controller) recordMetrics() {
+	roundTripQueueSize.Set(float64(len(c.rtCh)))
+	roundTripQueueCapacity.Set(float64(cap(c.rtCh)))
+	watchSubscribers.Set(float64(c.rtBus.Num()))
 	uptime.Set(float64(time.Now().Unix() - common.Started()))
 
 	bi := common.GetBuildInfo()
@@ -371,28 +374,38 @@ func (c *Controller) consumeRoundTrip(rt socket.RoundTrip) {
 	defer rescue.HandleCrash()
 	handledRoundtrips.Inc()
 	record := common.NewRecord(common.RecordRoundTrips, rt)
-	c.publish(record)
-	c.exp.Export(record)
+	line, err := c.publish(record)
+	if err == nil {
+		c.exp.ExportRoundTrip(rt, line)
+	} else {
+		encodingErrors.Inc()
+	}
 	c.pl.Range(record, func(dst *common.Record) {
 		c.exp.Export(dst)
 	})
 }
 
-func (c *Controller) publish(record *common.Record) {
-	if c.rtBus.Num() == 0 {
-		return
+func (c *Controller) publish(record *common.Record) ([]byte, error) {
+	watch := c.rtBus.Num() != 0
+	if !watch && (c.exp == nil || !c.exp.NeedsJSON()) {
+		return nil, nil
 	}
-	switch record.RecordType {
-	case common.RecordRoundTrips:
-		data, ok := record.Data.(socket.RoundTrip)
-		if !ok {
-			return
-		}
-
-		b, err := socket.JSONMarshalRoundTrip(data)
-		if err != nil {
-			return
-		}
-		c.rtBus.Publish(b)
+	rt, ok := record.Data.(socket.RoundTrip)
+	if !ok {
+		return nil, nil
 	}
+	b, err := socket.JSONMarshalRoundTrip(rt)
+	if err != nil {
+		return nil, err
+	}
+	line := append(b, '\n')
+	if !watch {
+		return line, nil
+	}
+	// Watch writes its own delimiter. Cap the view so neither consumer
+	// can overwrite the other consumer's bytes by appending to it.
+	if n := c.rtBus.Publish(line[:len(b):len(b)]); n > 0 {
+		watchDropped.Add(float64(n))
+	}
+	return line, nil
 }

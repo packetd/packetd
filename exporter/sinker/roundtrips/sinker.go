@@ -14,8 +14,12 @@
 package roundtrips
 
 import (
+	"errors"
 	"io"
 	"os"
+	"sync"
+	"sync/atomic"
+	"time"
 
 	"gopkg.in/natefinch/lumberjack.v2"
 
@@ -25,56 +29,94 @@ import (
 	"github.com/packetd/packetd/logger"
 )
 
-func init() {
-	exporter.Register(common.RecordRoundTrips, New)
-}
+func init() { exporter.Register(common.RecordRoundTrips, New) }
+
+var errTooLarge = errors.New("roundtrip JSON line exceeds exporter.roundtrips.maxQueueBytes")
 
 type Sinker struct {
-	wc    io.Writer
-	owned io.Closer
+	wc        io.Writer
+	owned     io.Closer
+	queue     *outputQueue
+	closeOnce sync.Once
+	nextLog   atomic.Int64
 }
 
 func New(conf exporter.Config) (exporter.Sinker, error) {
-	cfg := &conf.RoundTrips
-	cfg.Validate()
-
+	cfg := conf.RoundTrips
+	if err := cfg.Validate(); err != nil {
+		return nil, err
+	}
 	if cfg.Console {
-		return &Sinker{wc: os.Stdout}, nil
+		return newSink(cfg, os.Stdout, nil), nil
 	}
-	wr := &lumberjack.Logger{
-		Filename:   cfg.Filename,
-		MaxSize:    cfg.MaxSize,
-		MaxBackups: cfg.MaxBackups,
-		MaxAge:     cfg.MaxAge,
-		LocalTime:  true,
-	}
-	return &Sinker{wc: wr, owned: wr}, nil
+	wr := &lumberjack.Logger{Filename: cfg.Filename, MaxSize: cfg.MaxSize, MaxBackups: cfg.MaxBackups, MaxAge: cfg.MaxAge, LocalTime: true}
+	return newSink(cfg, wr, wr), nil
 }
 
-func (s *Sinker) Name() common.RecordType {
-	return common.RecordRoundTrips
+func newSink(cfg exporter.RoundTripsConfig, w io.Writer, owned io.Closer) *Sinker {
+	s := &Sinker{wc: w, owned: owned}
+	if cfg.Async {
+		s.queue = newOutputQueue(cfg)
+		queues.Store(s.queue, struct{}{})
+		go s.queue.run(s)
+	}
+	return s
 }
+
+func (s *Sinker) Name() common.RecordType { return common.RecordRoundTrips }
 
 func (s *Sinker) Sink(data any) error {
 	rt, ok := data.(socket.RoundTrip)
 	if !ok {
 		return nil
 	}
-
 	b, err := socket.JSONMarshalRoundTrip(rt)
 	if err != nil {
 		return err
 	}
+	return s.SinkJSON(append(b, '\n'))
+}
 
-	// Keep the delimiter in the same write when workers share a sink.
-	_, err = s.wc.Write(append(b, '\n'))
-	return err
+// SinkJSON accepts one immutable line including its delimiter. The caller
+// must not reuse the backing array after handing it to this sink.
+func (s *Sinker) SinkJSON(line []byte) error {
+	if s.queue != nil {
+		return s.queue.enqueue(line)
+	}
+	return s.write(line, 1)
+}
+
+func (s *Sinker) write(b []byte, records int) error {
+	n, err := s.wc.Write(b)
+	if err == nil && n != len(b) {
+		err = io.ErrShortWrite
+	}
+	if err != nil {
+		failed.Add(float64(records))
+		return err
+	}
+	written.Add(float64(records))
+	return nil
+}
+
+func (s *Sinker) logError(err error) {
+	now := time.Now().Unix()
+	next := s.nextLog.Load()
+	if now >= next && s.nextLog.CompareAndSwap(next, now+10) {
+		logger.Errorf("asynchronous roundtrip write failed: %v", err)
+	}
 }
 
 func (s *Sinker) Close() {
-	if s.owned != nil {
-		if err := s.owned.Close(); err != nil {
-			logger.Errorf("close roundtrip file: %v", err)
+	s.closeOnce.Do(func() {
+		if s.queue != nil {
+			s.queue.finish()
+			queues.Delete(s.queue)
 		}
-	}
+		if s.owned != nil {
+			if err := s.owned.Close(); err != nil {
+				logger.Errorf("close roundtrip file: %v", err)
+			}
+		}
+	})
 }

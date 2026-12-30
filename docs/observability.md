@@ -56,6 +56,35 @@ type Response struct {
 * PostgreSQL: [postgresql.json](./roundtrips/postgresql.json)
 * Redis: [redis.json](./roundtrips/redis.json)
 
+### 输出隔离和过载
+
+完成配对的记录先进入公共阻塞队列。`controller.roundTripQueueSize` 设置容量，`controller.roundTripWorkers` 设置消费协程数，分别设为 0 时沿用逻辑 CPU 数的两倍。多个协程不保证全局抓包顺序。`/metrics` 可查看 `packetd_roundtrip_queue_size` 和 `packetd_roundtrip_queue_capacity`。
+
+默认继续同步写入文件或控制台。未启用本地输出且无人订阅时跳过 JSON 编码。两者同时启用时共用一次编码。`/watch` 最多允许 64 个同时订阅的客户端，超过返回 503。每个订阅者独立缓冲 10 条，满时只跳过该订阅者的新消息。观察 `packetd_watch_subscribers`、`packetd_watch_dropped_messages_total` 和 `packetd_roundtrip_encoding_errors_total`，后者按无法编码的记录计数。
+
+下例适用于**允许本地文件缺行**的实时抓包。回放或审计时保留同步模式，或选择 `block` 并留足单行空间。
+
+```yaml
+exporter.roundtrips:
+  enabled: true
+  filename: packetd.jsonl
+  async: true
+  queueSize: 8192
+  maxQueueBytes: 16777216
+  queueFullPolicy: drop_newest
+  batchSize: 256
+  flushInterval: 100ms
+```
+
+- 异步模式由一个协程按入队顺序写出。达到批量条数、256 KiB、缓冲上限、最早一行等待时间或开始关闭时触发写入。单条超过批量字节数时单独写入。`flushInterval` 只限制凑批等待，不保证磁盘延迟或断电持久性。原有文件轮转参数继续生效。
+- 队列同时限制待写条数和 JSON 字节数（含换行）。在途批次、队列元数据、正在编码的对象和订阅者持有的内容另计。单行超过整个字节上限时，即使 `block` 也会拒绝并计数。单行还应小于轮转文件上限。
+- 默认 `block` 等待缓冲空间，慢写持续时可反向阻塞公共处理和抓包。`drop_newest` 只在 `async: true` 时有效，满时只丢本地输出的新行。其他出口若选择阻塞仍可拖慢抓包。正常关闭会排空队列，系统文件或标准输出的底层写入如果永久卡住，退出也可能等待。
+- 缓冲条数可按 `max(0, 峰值输入速率 − 故障期输出速率) × 需要吸收的秒数` 估算。每秒 2 万条、停写 250 ms 约需 5000 个槽位，平均每行 1 KiB 时仅排队正文约 4.9 MiB。恢复后的写入速率要高于输入速率才能清空积压。
+
+`packetd_roundtrip_output_records_total` 的 `result` 区分 `written`、`queue_full`、`too_large` 和 `unconfirmed`。短写和错误按整个批次未确认计数，避免重放部分写入的内容。`packetd_roundtrip_output_queue_` 前缀的 `size`、`capacity`、`bytes`、`max_bytes`、`oldest_seconds` 表示当前积压和上限。`queue_wait_seconds` 记录出队时批次最老一行的等待，`packetd_roundtrip_output_write_seconds` 记录批次写入耗时。
+
+命令行同样默认同步。可用 `packetd watch --proto 'http;8080' --console --roundtrips.async --roundtrips.queue-full-policy drop_newest` 启用异步控制台。用 `packetd watch --help` 查看容量、批量和等待时间选项。
+
 ## Metrics
 
 `/protocol/metrics` 在内存中生成完整快照，释放指标锁后发送。每份默认最多 32 MiB，默认同时允许 2 份，包括慢客户端持有的响应。可调整 `server.maxSnapshotBytes` 和 `server.maxConcurrentScrapes`，0 表示默认值，并发上限为 64，二者乘积最多 512 MiB。达到并发或大小限制时返回 503。未设置服务端超时时，协议指标端点的写入超时为 1 分钟。进程端点 `/metrics` 暴露最近一份完整快照大小 `packetd_metrics_snapshot_bytes` 和 `packetd_metrics_scrape_errors_total{reason="busy|size|write"}`。

@@ -13,9 +13,17 @@
 
 package controller
 
-import "time"
+import (
+	"errors"
+	"time"
+
+	"github.com/packetd/packetd/common"
+)
 
 type Config struct {
+	RoundTripQueueSize int `config:"roundTripQueueSize"`
+	RoundTripWorkers   int `config:"roundTripWorkers"`
+
 	// Layer4Metrics 四层指标统计
 	Layer4Metrics struct {
 		Enabled        bool     `config:"enabled"`
@@ -30,6 +38,22 @@ type Config struct {
 
 	// Decoder 指定每种 decoder 解析特性
 	Decoder DecoderConfig `config:"decoder"`
+}
+
+func (c *Config) Validate() error {
+	if c.RoundTripQueueSize < 0 || c.RoundTripQueueSize > 1<<20 {
+		return errors.New("controller.roundTripQueueSize must be between 0 and 1048576")
+	}
+	if c.RoundTripWorkers < 0 || c.RoundTripWorkers > 4096 {
+		return errors.New("controller.roundTripWorkers must be between 0 and 4096")
+	}
+	if c.RoundTripQueueSize == 0 {
+		c.RoundTripQueueSize = common.Concurrency()
+	}
+	if c.RoundTripWorkers == 0 {
+		c.RoundTripWorkers = common.Concurrency()
+	}
+	return nil
 }
 
 func (c Config) GetConnExpired() time.Duration {
