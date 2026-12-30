@@ -87,10 +87,7 @@ func registerQueueGauge(name, help string, value func(*tracestroage.Storage) int
 	})
 }
 
-func (e *Exporter) wantsTrace() bool {
-	if !e.conf.Traces.Enabled {
-		return false
-	}
+func (e *Exporter) sampleTrace() bool {
 	rate := e.conf.Traces.SampleRate
 	if rate != nil && *rate < 1 && (*rate == 0 || rand.Float64() >= *rate) {
 		traceSampledOut.Inc()
@@ -102,7 +99,7 @@ func (e *Exporter) wantsTrace() bool {
 // ExportTrace builds a span only after sampling and admission. Account before
 // enqueue since the worker can finish before PushLazy returns.
 func (e *Exporter) ExportTrace(rt socket.RoundTrip, converter common.SpanConverter) {
-	if !e.wantsTrace() {
+	if !e.conf.Traces.Enabled || !e.sampleTrace() {
 		return
 	}
 	e.pendingSpans.Add(1)

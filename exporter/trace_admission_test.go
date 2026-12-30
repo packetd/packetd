@@ -87,11 +87,15 @@ func TestSamplingSkipsConversionAndDoesNotCountAsFull(t *testing.T) {
 	before := traceCount(t, traceSampledOut)
 	drops := traceCount(t, traceDropped)
 	conv := new(countingConverter)
-	var exp Exporter
-	exp.ExportTrace(nil, conv)
-	require.Equal(t, before, traceCount(t, traceSampledOut))
 	rate := 0.0
-	exp.conf.Traces = TracesConfig{Enabled: true, SampleRate: &rate}
+	exp := Exporter{conf: Config{Traces: TracesConfig{SampleRate: &rate}}}
+	exp.ExportTrace(nil, conv)
+	exp.Export(common.NewRecord(common.RecordTraces, &common.TracesData{Data: ptrace.NewSpan()}))
+	require.Equal(t, before, traceCount(t, traceSampledOut))
+	exp.conf.Traces.Enabled = true
+	exp.Export(common.NewRecord(common.RecordTraces, (*common.TracesData)(nil)))
+	exp.Export(common.NewRecord(common.RecordTraces, &common.MetricsData{}))
+	require.Equal(t, before, traceCount(t, traceSampledOut))
 	exp.ExportTrace(nil, conv)
 	exp.Export(common.NewRecord(common.RecordTraces, &common.TracesData{Data: ptrace.NewSpan()}))
 	require.Zero(t, conv.calls.Load())

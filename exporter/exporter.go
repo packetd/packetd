@@ -125,8 +125,11 @@ func (e *Exporter) Export(record *common.Record) {
 		e.metricsStorage.Update(data.Data...)
 
 	case common.RecordTraces:
+		if !e.conf.Traces.Enabled {
+			return
+		}
 		data, ok := record.Data.(*common.TracesData)
-		if !ok || !e.wantsTrace() {
+		if !ok || data == nil || !e.sampleTrace() {
 			return
 		}
 		e.pendingSpans.Add(1)
