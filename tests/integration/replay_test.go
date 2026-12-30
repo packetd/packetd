@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -17,7 +18,7 @@ import (
 
 type row map[string]any
 
-func start(t *testing.T, args ...string) string {
+func start(t *testing.T, args ...string) (string, func()) {
 	t.Helper()
 	bin := os.Getenv("PACKETD_BIN")
 	if bin == "" {
@@ -36,7 +37,7 @@ func start(t *testing.T, args ...string) string {
 	cmd.Stderr = out
 	require.NoError(t, cmd.Start())
 	require.NoError(t, out.Close())
-	t.Cleanup(func() {
+	stop := sync.OnceFunc(func() {
 		defer cancel()
 		_ = cmd.Process.Signal(os.Interrupt)
 		timer := time.AfterFunc(5*time.Second, cancel)
@@ -44,12 +45,15 @@ func start(t *testing.T, args ...string) string {
 		if err := cmd.Wait(); err != nil {
 			t.Errorf("packetd: %v", err)
 		}
+	})
+	t.Cleanup(func() {
+		stop()
 		if t.Failed() {
 			data, _ := os.ReadFile(path)
 			t.Logf("%s", data)
 		}
 	})
-	return path
+	return path, stop
 }
 
 func records(path string) ([]row, error) {
@@ -73,18 +77,19 @@ func records(path string) ([]row, error) {
 	return rows, nil
 }
 
-func assertCalls(t *testing.T, path string, cases []exchange) {
+func assertCalls(t *testing.T, path string, cases []exchange) []row {
+	t.Helper()
 	raw, err := os.ReadFile("golden.json")
 	require.NoError(t, err)
 	var want map[string]row
 	require.NoError(t, json.Unmarshal(raw, &want))
 	require.Len(t, want, len(cases))
-	require.Eventually(t, func() bool { r, e := records(path); return e == nil && len(r) >= len(cases) }, 10*time.Second, 100*time.Millisecond)
 	rows, err := records(path)
 	require.NoError(t, err)
 	require.Len(t, rows, len(cases))
 	for _, r := range rows {
-		proto := r["Proto"].(string)
+		proto, ok := r["Proto"].(string)
+		require.True(t, ok, "missing protocol in %v", r)
 		require.Contains(t, want, proto)
 		for _, c := range cases {
 			if c.protocol == proto && (proto == "http2" || proto == "grpc") {
@@ -104,14 +109,32 @@ func assertCalls(t *testing.T, path string, cases []exchange) {
 		delete(want, proto)
 	}
 	require.Empty(t, want)
+	return rows
 }
 
 func TestReplay(t *testing.T) {
 	cases := examples(t)
-	args := []string{"watch", "--console", "--pcap-file", capture(t, cases)}
+	pcap, times := capture(t, cases)
+	args := []string{"watch", "--console", "--pcap-file", pcap}
 	for _, c := range cases {
 		args = append(args, "--proto", fmt.Sprintf("%s;%d", c.protocol, c.port))
 	}
-	path := start(t, args...)
-	assertCalls(t, path, cases)
+	path, stop := start(t, args...)
+	// Wait for the offline reader to reach EOF, then drain the process before
+	// checking the final file. A late or duplicated row must fail this test.
+	require.Eventually(t, func() bool {
+		b, err := os.ReadFile(path)
+		return err == nil && bytes.Contains(b, []byte("pcap handle (")) && bytes.Contains(b, []byte(") closed"))
+	}, 10*time.Second, 100*time.Millisecond)
+	stop()
+	for _, r := range assertCalls(t, path, cases) {
+		proto := r["Proto"].(string)
+		span := times[proto]
+		for side, at := range map[string]time.Time{"Request": span.start, "Response": span.end} {
+			got, err := time.Parse(time.RFC3339Nano, r[side].(map[string]any)["Time"].(string))
+			require.NoError(t, err)
+			require.True(t, at.Equal(got), "%s %s got %s, want %s", proto, side, got, at)
+		}
+		require.Equal(t, span.end.Sub(span.start).String(), r["Duration"], proto)
+	}
 }

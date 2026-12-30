@@ -74,8 +74,12 @@ func examples(t *testing.T) []exchange {
 	}
 }
 
+type interval struct {
+	start, end time.Time
+}
+
 // Build a small Ethernet capture from reviewable synthetic traffic, never from a user's network.
-func capture(t *testing.T, cases []exchange) string {
+func capture(t *testing.T, cases []exchange) (string, map[string]interval) {
 	path := filepath.Join(t.TempDir(), "traffic.pcap")
 	file, err := os.Create(path)
 	require.NoError(t, err)
@@ -106,31 +110,28 @@ func capture(t *testing.T, cases []exchange) string {
 		require.NoError(t, w.WritePacket(gopacket.CaptureInfo{Timestamp: at, CaptureLength: n, Length: n}, buf.Bytes()))
 		at = at.Add(time.Millisecond)
 	}
-	// Split the nine-byte frame header, HPACK fields and trailing CONTINUATION.
+	// Split start lines, RESP lengths, HTTP/2 headers and CONTINUATION frames.
 	writeFragments := func(src, dst int, data []byte) {
 		for i := 0; i < len(data); i += 5 {
 			write(src, dst, data[i:min(i+5, len(data))], false, uint32(i+1))
 		}
 	}
+	times := make(map[string]interval)
 	for i, c := range cases {
 		client := 31000 + i
-		udp := c.protocol == "dns"
-		if c.protocol == "http2" || c.protocol == "grpc" {
+		start := at
+		if c.protocol == "dns" {
+			write(client, c.port, c.request, true, 1)
+			write(c.port, client, c.response, true, 1)
+		} else {
 			writeFragments(client, c.port, c.request)
 			writeFragments(c.port, client, c.response)
-			continue
 		}
-		if c.protocol == "http" {
-			write(client, c.port, c.request[:21], false, 1)
-			write(client, c.port, c.request[21:], false, 22)
-		} else {
-			write(client, c.port, c.request, udp, 1)
-		}
-		write(c.port, client, c.response, udp, 1)
+		times[c.protocol] = interval{start, at.Add(-time.Millisecond)}
 	}
 	// A truncated request and malformed datagram must not generate additional calls.
 	write(33000, 18080, []byte("GET /unfinished"), false, 1)
 	write(33001, 10053, []byte{0, 1, 2}, true, 1)
 	require.NoError(t, file.Close())
-	return path
+	return path, times
 }

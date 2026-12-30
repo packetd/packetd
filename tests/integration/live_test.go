@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -162,7 +163,7 @@ exporter:
 `, endpoint, iface, rules.String(), receiver.URL)
 	path := filepath.Join(t.TempDir(), "agent.yaml")
 	require.NoError(t, os.WriteFile(path, []byte(config), 0600))
-	log := start(t, "agent", "--config", path)
+	log, stop := start(t, "agent", "--config", path)
 	client := http.Client{Timeout: time.Second}
 	scrape := func() string {
 		r, err := client.Get("http://" + endpoint + "/protocol/metrics")
@@ -183,9 +184,11 @@ exporter:
 	for _, send := range sends {
 		send()
 	}
-	assertCalls(t, log, cases)
-	rows, err := records(log)
-	require.NoError(t, err)
+	require.Eventually(t, func() bool {
+		rows, err := records(log)
+		return err == nil && len(rows) >= len(cases)
+	}, 10*time.Second, 100*time.Millisecond)
+	rows := assertCalls(t, log, cases)
 	var metrics string
 	require.Eventually(t, func() bool {
 		metrics = scrape()
@@ -255,6 +258,9 @@ exporter:
 	}
 	require.Equal(t, len(cases), count)
 	require.Empty(t, byPort)
+	stop()
+	assertCalls(t, log, cases)
+	require.Empty(t, payloads, "unexpected additional OTLP batches at shutdown")
 }
 
 // Each protocol has exactly one series and one complete call in this isolated agent.
@@ -272,28 +278,67 @@ func assertMetrics(t *testing.T, metrics string, r row) {
 		"request_body_bytes_sum":         r["Request"].(map[string]any)["Size"].(float64),
 		"response_body_bytes_sum":        r["Response"].(map[string]any)["Size"].(float64),
 	}
+	got, err := metricSamples(metrics, proto, want)
+	require.NoError(t, err)
+	for name, expected := range want {
+		require.Contains(t, got, name, "missing %s metric", proto)
+		require.InDelta(t, expected, got[name], 0.000001, "%s_%s", proto, name)
+	}
+}
+
+// The fixture uses only simple label values. Compare the entire label set
+// independent of order, and reject extra series for any asserted metric.
+func metricSamples(metrics, proto string, want map[string]float64) (map[string]float64, error) {
+	labels := map[string]string{"http": `method="GET",status_code="200"`, "grpc": `status_code="7"`}
+	got := make(map[string]float64)
 	for _, line := range strings.Split(metrics, "\n") {
 		if !strings.HasPrefix(line, proto+"_") {
 			continue
 		}
-		name, _, _ := strings.Cut(strings.TrimPrefix(line, proto+"_"), "{")
-		name, _, _ = strings.Cut(name, " ")
-		expected, ok := want[name]
-		if !ok {
+		fields := strings.Fields(strings.TrimPrefix(line, proto+"_"))
+		if len(fields) == 0 {
 			continue
 		}
-		if proto == "http" {
-			require.Contains(t, line, `method="GET"`)
-			require.Contains(t, line, `status_code="200"`)
+		name, raw, hasLabels := strings.Cut(fields[0], "{")
+		if _, ok := want[name]; !ok {
+			continue
 		}
-		if proto == "grpc" {
-			require.Contains(t, line, `status_code="7"`)
+		if _, duplicate := got[name]; duplicate {
+			return nil, fmt.Errorf("duplicate series for %s_%s: %s", proto, name, line)
 		}
-		fields := strings.Fields(line)
-		got, err := strconv.ParseFloat(fields[len(fields)-1], 64)
-		require.NoError(t, err)
-		require.InDelta(t, expected, got, 0.000001, line)
-		delete(want, name)
+		if len(fields) != 2 || (hasLabels && !strings.HasSuffix(raw, "}")) {
+			return nil, fmt.Errorf("invalid sample: %s", line)
+		}
+		pairs := strings.Split(strings.TrimSuffix(raw, "}"), ",")
+		slices.Sort(pairs)
+		if strings.Join(pairs, ",") != labels[proto] {
+			return nil, fmt.Errorf("unexpected labels on %s, want %s", line, labels[proto])
+		}
+		value, err := strconv.ParseFloat(fields[1], 64)
+		if err != nil {
+			return nil, err
+		}
+		got[name] = value
 	}
-	require.Empty(t, want, "missing %s metrics", proto)
+	return got, nil
+}
+
+func TestMetricSamplesRejectDuplicateOrUnexpectedSeries(t *testing.T) {
+	want := map[string]float64{"requests_total": 1}
+	one := `http_requests_total{status_code="200",method="GET"} 1`
+	got, err := metricSamples(one, "http", want)
+	require.NoError(t, err)
+	require.Equal(t, want, got)
+	for _, extra := range []string{
+		`http_requests_total{method="GET",status_code="200"} 999`,
+		`http_requests_total{method="GET",status_code="200",extra="one"} 1`,
+		`http_requests_total{status_code="200"} 1`,
+	} {
+		_, err = metricSamples(one+"\n"+extra, "http", want)
+		require.Error(t, err)
+	}
+	_, err = metricSamples("dns_requests_total 1\ndns_requests_total 999", "dns", want)
+	require.ErrorContains(t, err, "duplicate series")
+	_, err = metricSamples(`grpc_requests_total{status_code="200"} 1`, "grpc", want)
+	require.ErrorContains(t, err, "unexpected labels")
 }
