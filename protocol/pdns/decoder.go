@@ -65,14 +65,13 @@ type decoder struct {
 	t0         time.Time
 	p          dnsmessage.Parser
 	drainBytes int
-	msg        *Message
+	msg        Message
 }
 
 func NewDecoder(st socket.Tuple, _ socket.Port, _ common.Options) protocol.Decoder {
 	return &decoder{
 		host: st.SrcIP.String(),
 		port: uint16(st.SrcPort),
-		msg:  &Message{},
 	}
 }
 
@@ -142,7 +141,7 @@ func (d *decoder) archive() *role.Object {
 			Proto:   PROTO,
 			Size:    d.drainBytes,
 			Time:    d.t0,
-			Message: *d.msg,
+			Message: d.msg,
 		})
 		return obj
 	}
@@ -154,27 +153,36 @@ func (d *decoder) archive() *role.Object {
 		Proto:   PROTO,
 		Size:    d.drainBytes,
 		Time:    d.t0,
-		Message: *d.msg,
+		Message: d.msg,
 	})
 	return obj
 }
 
 // decode 解析入口 按序解析各个 section
 func (d *decoder) decode(b []byte) (*role.Object, error) {
+	records, valid := validatedRecordCount(b)
+	if !valid {
+		return nil, errors.New("invalid DNS resource record length")
+	}
 	if err := d.decodeHeader(b); err != nil {
 		return nil, err
 	}
-
-	states := []func() error{
-		d.decodeQuestion,
-		d.decodeAnswer,
-		d.decodeAuthority,
-		d.decodeAdditional,
+	if err := d.decodeQuestion(); err != nil {
+		return nil, err
 	}
-	for _, f := range states {
-		if err := f(); err != nil {
-			return nil, err
-		}
+	// A query can still carry records such as EDNS options. Only skip
+	// the remaining sections when all three record counts are zero.
+	if records == 0 {
+		return d.archive(), nil
+	}
+	if err := d.decodeAnswer(); err != nil {
+		return nil, err
+	}
+	if err := d.decodeAuthority(); err != nil {
+		return nil, err
+	}
+	if err := d.decodeAdditional(); err != nil {
+		return nil, err
 	}
 	return d.archive(), nil
 }
@@ -216,9 +224,6 @@ type Header struct {
 //
 // 解析的第一步 启动解析器
 func (d *decoder) decodeHeader(b []byte) error {
-	if !validRecordLengths(b) {
-		return errors.New("invalid DNS resource record length")
-	}
 	header, err := d.p.Start(b)
 	if err != nil {
 		return err
@@ -226,7 +231,7 @@ func (d *decoder) decodeHeader(b []byte) error {
 
 	d.drainBytes = len(b) // 记录请求字节数
 	d.qclass = 0
-	*d.msg = Message{}
+	d.msg = Message{}
 	d.msg.Header = Header{
 		ID:       header.ID,
 		OpCode:   matchOpCodeName(header.OpCode),

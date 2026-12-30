@@ -22,37 +22,37 @@ import (
 
 // dnsmessage 的部分类型按字段内容读取，再按声明的 RDLENGTH 前进。
 // 只核对线上的字节边界，名称解压和记录解码仍交给 dnsmessage。
-func validRecordLengths(msg []byte) bool {
+func validatedRecordCount(msg []byte) (int, bool) {
 	if len(msg) < 12 {
-		return false
+		return 0, false
 	}
 	u16 := binary.BigEndian.Uint16
 	records := int(u16(msg[6:])) + int(u16(msg[8:])) + int(u16(msg[10:]))
 	if records == 0 {
-		return true
+		return records, true
 	}
 	b := msg[12:]
 	for range int(u16(msg[4:])) {
 		n := wireNameLen(b)
 		if n < 0 || len(b) < n+4 {
-			return false
+			return 0, false
 		}
 		b = b[n+4:] // QTYPE, QCLASS
 	}
 	for range records {
 		n := wireNameLen(b)
 		if n < 0 || len(b) < n+10 {
-			return false
+			return 0, false
 		}
 		kind := dnsmessage.Type(u16(b[n:]))
 		size := int(u16(b[n+8:]))
 		b = b[n+10:]
 		if len(b) < size || !validRData(kind, b[:size]) {
-			return false
+			return 0, false
 		}
 		b = b[size:]
 	}
-	return true
+	return records, true
 }
 
 // 压缩指针在当前记录中只占两个字节，无需跟随指针。

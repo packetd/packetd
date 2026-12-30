@@ -65,3 +65,37 @@ func TestDatagramRecordLength(t *testing.T) {
 		}
 	}
 }
+
+func TestQuestionOnlyAfterAdditionalRecords(t *testing.T) {
+	d := NewDecoder(socket.Tuple{}, 53, nil)
+	defer d.Free()
+
+	query := buildQuestionMessage(t, dnsmessage.Question{
+		Name: dnsmessage.MustNewName("demo.test."), Type: dnsmessage.TypeA, Class: dnsmessage.ClassINET,
+	})
+	// ARCOUNT=1, with a compressed owner pointing at demo.test.
+	extra := append(append([]byte(nil), query...), 0xc0, 12, 0, 1, 0, 1, 0, 0, 0, 5, 0, 4, 192, 0, 2, 1)
+	extra[11] = 1
+	read := func(data []byte) Message {
+		t.Helper()
+		rows, err := d.Decode(zerocopy.NewBuffer(data), time.Time{})
+		require.NoError(t, err)
+		require.Len(t, rows, 1)
+		return rows[0].Obj.(*Request).Message
+	}
+
+	first := read(extra)
+	require.Len(t, first.AdditionalSec, 1)
+	plain := read(query)
+	require.Equal(t, "demo.test.", plain.QuestionSec.Name)
+	require.Empty(t, plain.AdditionalSec)
+	require.Equal(t, "192.0.2.1", first.AdditionalSec[0].Record)
+
+	// No resource records does not imply that every question is complete.
+	truncated := append([]byte(nil), query...)
+	truncated[5] = 2
+	rows, err := d.Decode(zerocopy.NewBuffer(truncated), time.Time{})
+	require.Error(t, err)
+	require.Empty(t, rows)
+	require.Equal(t, plain, read(query))
+}
