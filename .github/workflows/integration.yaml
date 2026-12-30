@@ -23,6 +23,15 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup
       - run: make test-replay
+      - name: Verify graceful drain and forced exit with stalled outputs
+        shell: bash
+        run: make test-shutdown | tee shutdown.log
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: shutdown
+          path: shutdown.log
+          if-no-files-found: error
       - name: Verify the golden assertions reject a wrong status
         run: |
           sed -i 's/"Response.StatusCode":200/"Response.StatusCode":418/' tests/integration/golden.json
@@ -48,7 +57,7 @@ jobs:
           agent="$RUNNER_TEMP/packetd-race"
           go build -race -o "$agent" .
           sudo setcap cap_net_raw=ep "$agent"
-          PACKETD_BIN="$agent" PACKETD_PRESSURE=1 go test -race -v -count=1 -timeout=4m -run '^Test(Replay|TracePressure|OutputPressure)$' ./tests/integration
+          PACKETD_BIN="$agent" PACKETD_PRESSURE=1 go test -race -v -count=1 -timeout=4m -run '^Test(Replay|TracePressure|OutputPressure|Shutdown)$' ./tests/integration
       - name: Check lo and any with only loopback traffic
         run: |
           testbin="$RUNNER_TEMP/pcap.test"

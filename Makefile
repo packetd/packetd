@@ -59,7 +59,7 @@ STRESS_TIME ?= 10s
 PRESSURE_ROUNDS ?= 1
 BENCH_COUNT ?= 10
 BENCH_TIME ?= 200ms
-.PHONY: test-race test-fuzz test-stability test-replay test-e2e test-observability test-pressure test-collector benchmark benchmark-compare benchmark-observability benchmark-output test-rules verify verify-docs verify-config
+.PHONY: test-race test-fuzz test-stability test-replay test-shutdown test-e2e test-observability test-pressure test-collector benchmark benchmark-compare benchmark-observability benchmark-output test-rules verify verify-docs verify-config
 
 test-race:
 	$(GO) test -race -count=1 ./...
@@ -74,6 +74,9 @@ test-stability:
 
 test-replay: build
 	PACKETD_BIN="$(CURDIR)/packetd" $(GO) test -count=1 -v -run TestReplay ./tests/integration
+
+test-shutdown: build
+	PACKETD_BIN="$(CURDIR)/packetd" $(GO) test -count=1 -v -timeout=2m -run '^TestShutdown$$' ./tests/integration
 
 test-e2e: build
 	PACKETD_BIN="$(CURDIR)/packetd" PACKETD_LIVE=1 $(GO) test -count=1 -v -run TestLive ./tests/integration
@@ -115,7 +118,7 @@ test-ci:
 	bash tests/advisories-test.sh
 	python3 -B tests/security_test.py
 
-verify: test test-ci verify-docs test-replay
+verify: test test-ci verify-docs test-replay test-shutdown
 	$(GO) mod tidy -diff
 	$(GO) mod verify
 	git diff --check

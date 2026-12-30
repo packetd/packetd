@@ -8,11 +8,12 @@ Ubuntu 安装 `libpcap-dev`，macOS 使用 Command Line Tools 的 SDK。
 
 | 命令 | 检查内容 |
 | --- | --- |
-| `make verify` | 单元测试、文档、示例配置、离线回放、依赖完整性和空白错误 |
+| `make verify` | 单元测试、文档、示例配置、离线回放、停机行为、依赖完整性和空白错误 |
 | `make test-ci` | 用临时 Git 仓库检查事件基线，模拟同一提交出现新公告 |
 | `make image IMAGE=packetd:local` | 在本机构建镜像，写入当前 Git SHA 并核对 Go 版本 |
 | `make test-race` | 全部 Go 包的竞态测试。外部抓包进程另行运行 |
 | `make test-replay` | 构建 CLI、生成临时 Ethernet PCAP、执行 watch、对照 JSON |
+| `make test-shutdown` | 用真实进程、管道和信号检查正常排空、强制退出、诊断和退出码 |
 | `make test-e2e` 或 `make test-observability` | 启动 agent、回环收发、核对 JSON、指标和 Protobuf Span |
 | `make test-rules` | 用 promtool 校验 gRPC 记录规则、迁移场景和告警，并检查 Grafana 面板引用 |
 | `make test-collector` | 需要 Docker Compose 与回环抓包权限，验证持久化、过载、强制退出与存储错误 |
@@ -26,6 +27,8 @@ Ubuntu 安装 `libpcap-dev`，macOS 使用 Command Line Tools 的 SDK。
 | `make verify-docs` | 加载参考 YAML、校验 RoundTrip 示例结构和 Markdown 相对链接 |
 
 ## 集成测试
+
+`make test-shutdown` 无需抓包权限。测试用合成 DNS 报文填满标准输出管道，检查同步写入和异步队列阻塞时的待处理数量。恢复读取后逐条核对 2,048 个请求 ID，检查缺失和重复。其他场景包括无读端的命名管道、标准错误堵塞或关闭、SIGHUP 重载卡住、OTLP 不应答、重复终止信号和非法参数。测试自身的超时杀进程会使测试失败。`Integration` 将普通构建的日志保存为 `shutdown`，另用启用竞态检测的二进制重跑。使用说明见[停机时限与强制退出](./observability.md#停机时限与强制退出)。
 
 离线回放无需抓包权限。真实回环测试使用动态端口和 macOS 的 lo0 或 Linux 的 lo。
 Linux 可在隔离的测试机上仅授权刚构建的二进制。重新执行 make build 后需要重新授权。
@@ -121,8 +124,8 @@ gRPC 样本有 64 个服务，每个服务分别收到 HTTP/RPC 状态 200/0、2
 `ci/**` 分支推送可以在 fork 中一次触发全部工作流。普通 PR 针对 master，发布演练可手动触发。
 定时和手动入口需要默认分支已包含相应工作流。新分支验证使用 push。构建和测试使用只读权限。仅独立的 CodeQL 上传任务申请安全报告写权限，只有版本标签推送后的发布任务申请仓库内容写权限。
 
-- CI 上传覆盖率，增量 lint 和安全检查在普通分支推送时对比与 origin/master 的共同祖先，PR 与 master 推送使用上述事件基线。Integration 运行回放、反例和 Linux 网卡测试。
-- Compatibility 运行原生回放和 Docker 启动、组件及漏洞检查。Robustness 在定时运行中延长 Fuzz 和资源检查时长，失败时保存 Fuzz 样本。
+- CI 上传覆盖率，增量 lint 和安全检查在普通分支推送时对比与 origin/master 的共同祖先，PR 与 master 推送使用上述事件基线。Integration 运行回放、停机、反例和 Linux 网卡测试。
+- Compatibility 在 Linux 和 macOS 运行原生回放及停机测试，并在 Linux 上检查 Docker 启动、组件和漏洞。Robustness 在定时运行中延长 Fuzz 和资源检查时长，失败时保存 Fuzz 样本。
 - Benchmark 在同一 Runner 上做协议性能对照。报告和原始样本通过 benchmark artifact 下载，检查失败时也保留已生成的文件。
 - Security 用 actionlint 检查工作流，并用 govulncheck 检查源码和本次构建的 packetd 二进制。源码可达或二进制符号命中任一公告都导致失败。
 - Release 在四个平台构建、解包、运行和验证校验和，下载 verified-release 后可用 `sha256sum -c SHA256SUMS` 核验。分支推送及手动运行均跳过发布。只有推送与 VERSION 一致的版本标签才创建 GitHub Release。
