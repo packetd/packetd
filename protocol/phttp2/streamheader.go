@@ -27,6 +27,20 @@ type streamHeader struct {
 	trailers bool
 }
 
+func (hfd *HeaderFieldDecoder) readTrailers(b []byte, fields http.Header, keep bool) bool {
+	if !keep || len(hfd.trailerKeys) == 0 {
+		return hfd.walk(b, nil)
+	}
+	return hfd.walk(b, func(f *fasthttp2.HeaderField) {
+		for _, key := range hfd.trailerKeys {
+			if key == string(f.KeyBytes()) {
+				fields.Set(key, f.Value())
+				return
+			}
+		}
+	})
+}
+
 func (h *streamHeader) final() bool {
 	return h.Method != "" || (h.Status != "" && h.Status[0] != '1')
 }

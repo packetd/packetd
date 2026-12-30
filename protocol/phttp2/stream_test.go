@@ -501,6 +501,8 @@ func TestStreamDecoderResponse(t *testing.T) {
 				Size:   113,
 				Header: http.Header{
 					"Content-Type": []string{"application/json"},
+					"X-Trailer-1":  []string{"value1"},
+					"X-Trailer-2":  []string{"value2"},
 				},
 			},
 		},
@@ -528,6 +530,8 @@ func TestStreamDecoderResponse(t *testing.T) {
 				Size:   105,
 				Header: http.Header{
 					"Content-Type": []string{"application/grpc"},
+					"Grpc-Status":  []string{"0"},
+					"Grpc-Message": []string{"OK"},
 				},
 			},
 		},

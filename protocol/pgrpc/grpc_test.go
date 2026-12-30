@@ -72,10 +72,37 @@ func TestFragmentedUnaryRPC(t *testing.T) {
 	require.Equal(t, "demo.Health.Check", q.Service)
 	require.Equal(t, "one", q.Metadata.Get("X-Route"))
 	require.Equal(t, "200", r.Status)
+	require.Equal(t, "0", r.Metadata.Get("Grpc-Status"))
+	require.Zero(t, r.GRPCStatusCode)
 	require.Equal(t, "application/grpc", r.Metadata.Get("Content-Type"))
 	require.Equal(t, req.Len(), q.Size)
 	require.Equal(t, res.Len(), r.Size)
 	require.Equal(t, start, q.Time)
 	require.Equal(t, at.Add(-time.Millisecond), r.Time)
 	require.Empty(t, opts, "per-connection decoder must not mutate caller options")
+}
+
+func TestRPCStatusCode(t *testing.T) {
+	for _, tc := range []struct {
+		http, trailer string
+		want          int
+	}{
+		{"200", "0", 0},
+		{"200", "7", 7},
+		{"503", "16", 16},
+		{"200", "", 2},
+		{"400", "", 13},
+		{"401", "", 16},
+		{"403", "", 7},
+		{"404", "", 12},
+		{"429", "", 14},
+		{"502", "", 14},
+		{"503", "", 14},
+		{"504", "", 14},
+		{"200", "bad", 2},
+		{"200", "-1", 2},
+		{"200", "17", 2},
+	} {
+		require.Equal(t, tc.want, grpcStatusCode(tc.http, tc.trailer), "%+v", tc)
+	}
 }

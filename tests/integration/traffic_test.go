@@ -52,8 +52,8 @@ func grpcFrames(t *testing.T, response bool) []byte {
 	require.NoError(t, f.WriteHeaders(http2.HeadersFrameParam{StreamID: 1, EndHeaders: true, BlockFragment: block}))
 	require.NoError(t, f.WriteData(1, !response, []byte{0, 0, 0, 0, 0}))
 	if response {
-		// Successful unary RPCs can omit grpc-message. END_STREAM belongs to HEADERS.
-		trailer := headerBlock(t, "grpc-status", "0")
+		// HTTP 200 with a non-zero RPC status makes a lost trailer observable.
+		trailer := headerBlock(t, "grpc-status", "7", "grpc-message", "denied")
 		require.NoError(t, f.WriteHeaders(http2.HeadersFrameParam{StreamID: 1, EndStream: true, BlockFragment: trailer[:3]}))
 		require.NoError(t, f.WriteContinuation(1, true, trailer[3:]))
 	}

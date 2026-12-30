@@ -78,11 +78,11 @@ func (d *decoder) readHeaders(s *stream, f frame) bool {
 	if f.kind == frameContinuation {
 		fragment = append(block.buf, fragment...)
 	}
-	// 推送请求和最终响应之后的 trailers 只更新动态表，不覆盖原始字段。
+	// 始终更新 HPACK 动态表。仅把显式指定的响应尾部字段合并到元数据。
 	// 1xx 后的最终响应和 gRPC Trailers-Only 响应仍需解析 :status。
 	promise := block.kind == framePushPromise && uint16(d.serverPort) != d.st.DstPort
 	if promise || (block.endStream && s.header.final()) {
-		if !d.hfd.walk(fragment, nil) {
+		if !d.hfd.readTrailers(fragment, s.header.fields, !promise && s.header.Status != "") {
 			d.discardBlock(f.id)
 			return false
 		}

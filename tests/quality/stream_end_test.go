@@ -44,6 +44,7 @@ func TestEarlyResponseBeforeRequestEnd(t *testing.T) {
 			require.Equal(t, time.Millisecond, got.Duration())
 			if grpc {
 				require.Equal(t, "7", got.Response().(*pgrpc.Response).Metadata.Get("Grpc-Status"))
+				require.Equal(t, 7, got.Response().(*pgrpc.Response).GRPCStatusCode)
 			} else {
 				require.Equal(t, "413", got.Response().(*phttp2.Response).Status)
 			}

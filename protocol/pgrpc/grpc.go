@@ -16,6 +16,7 @@ package pgrpc
 import (
 	"maps"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -90,26 +91,54 @@ func fromHTTP2Request(req *phttp2.Request) *Request {
 
 // Response GRPC 响应
 type Response struct {
-	StreamID uint32
-	Host     string
-	Port     uint16
-	Proto    string
-	Status   string
-	Metadata http.Header
-	Size     int
-	Time     time.Time
+	StreamID       uint32
+	Host           string
+	Port           uint16
+	Proto          string
+	Status         string
+	GRPCStatusCode int
+	Metadata       http.Header
+	Size           int
+	Time           time.Time
 }
 
 func fromHTTP2Response(rsp *phttp2.Response) *Response {
 	return &Response{
-		StreamID: rsp.StreamID,
-		Host:     rsp.Host,
-		Port:     rsp.Port,
-		Proto:    PROTO,
-		Status:   rsp.Status,
-		Metadata: rsp.Header,
-		Size:     rsp.Size,
-		Time:     rsp.Time,
+		StreamID:       rsp.StreamID,
+		Host:           rsp.Host,
+		Port:           rsp.Port,
+		Proto:          PROTO,
+		Status:         rsp.Status,
+		GRPCStatusCode: grpcStatusCode(rsp.Status, rsp.Header.Get(trailersGrpcStatus)),
+		Metadata:       rsp.Header,
+		Size:           rsp.Size,
+		Time:           rsp.Time,
+	}
+}
+
+// A gRPC status takes precedence over HTTP. A missing status on HTTP 200
+// is UNKNOWN, not OK. See grpc/doc/http-grpc-status-mapping.md.
+func grpcStatusCode(httpStatus, code string) int {
+	if code != "" {
+		n, err := strconv.ParseUint(code, 10, 8)
+		if err == nil && n <= 16 {
+			return int(n)
+		}
+		return 2
+	}
+	switch httpStatus {
+	case "400":
+		return 13
+	case "401":
+		return 16
+	case "403":
+		return 7
+	case "404":
+		return 12
+	case "429", "502", "503", "504":
+		return 14
+	default:
+		return 2
 	}
 }
 

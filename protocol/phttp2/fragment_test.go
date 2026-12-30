@@ -136,7 +136,7 @@ func TestSplitTrailersKeepResponseHeaders(t *testing.T) {
 		require.Len(t, objs, 1, "cut at byte %d", i)
 		res := objs[0].Obj.(*Response)
 		require.Equal(t, "200", res.Status)
-		require.Equal(t, http.Header{"Content-Type": {"application/grpc"}}, res.Header)
+		require.Equal(t, http.Header{"Content-Type": {"application/grpc"}, "Grpc-Status": {"0"}}, res.Header)
 		require.Equal(t, len(wire), res.Size)
 		require.Equal(t, startTime.Add(time.Millisecond), res.Time)
 	}

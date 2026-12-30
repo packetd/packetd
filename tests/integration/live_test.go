@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/collector/pdata/ptrace"
 	"go.opentelemetry.io/collector/pdata/ptrace/ptraceotlp"
 )
 
@@ -133,6 +134,8 @@ processor:
     config:
       http:
         requireLabels: ["request.method", "response.status_code"]
+      grpc:
+        requireLabels: ["response.status_code"]
   - name: roundtripstotraces
     config: {}
 pipeline:
@@ -228,6 +231,11 @@ exporter:
 							size := int64(r[side].(map[string]any)["Size"].(float64))
 							require.Equal(t, size, attr[prefix+"."+strings.ToLower(side)+".size"])
 						}
+						if r["Proto"] == "grpc" {
+							require.Equal(t, int64(7), attr["rpc.grpc.status_code"])
+							require.Equal(t, int64(200), attr["http.response.status_code"])
+							require.Equal(t, ptrace.StatusCodeError, span.Status().Code())
+						}
 						if r["Proto"] != "http" {
 							continue
 						}
@@ -277,6 +285,9 @@ func assertMetrics(t *testing.T, metrics string, r row) {
 		if proto == "http" {
 			require.Contains(t, line, `method="GET"`)
 			require.Contains(t, line, `status_code="200"`)
+		}
+		if proto == "grpc" {
+			require.Contains(t, line, `status_code="7"`)
 		}
 		fields := strings.Fields(line)
 		got, err := strconv.ParseFloat(fields[len(fields)-1], 64)
