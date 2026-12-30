@@ -116,3 +116,63 @@ func TestOfflineCapturePreservesTimestamp(t *testing.T) {
 	s.(*pcapSniffer).wg.Wait()
 	require.Equal(t, time.Unix(1700000000, 0), at)
 }
+
+func TestInvalidIPVersionPreservesCapture(t *testing.T) {
+	cfg := offlineConfig(t)
+	cfg.IPVersion = "v4"
+	s, err := New(cfg)
+	require.NoError(t, err)
+	t.Cleanup(s.Close)
+	bad := *cfg
+	bad.IPVersion = "v5"
+	bad.Protocols.Rules = []sniffer.ProtoRule{{Protocol: "http", Ports: []uint16{80}}}
+	if invalid, err := New(&bad); err == nil {
+		invalid.Close()
+		t.Error("expected invalid ipVersion at startup to fail")
+	}
+	require.ErrorContains(t, s.Reload(&bad), "ipVersion")
+	var count atomic.Int32
+	s.SetOnL4Packet(func(socket.L4Packet) { count.Add(1) })
+	s.(*pcapSniffer).wg.Wait()
+	require.Equal(t, int32(1), count.Load())
+}
+
+func TestReloadSnapshotsProtocolPorts(t *testing.T) {
+	cfg := offlineConfig(t)
+	s, err := New(cfg)
+	require.NoError(t, err)
+	t.Cleanup(s.Close)
+	cfg.Protocols.Rules = []sniffer.ProtoRule{{Protocol: "dns", Host: "192.0.2.2", Ports: []uint16{53}}}
+	require.NoError(t, s.Reload(cfg))
+	cfg.Protocols.Rules[0].Ports[0] = 54
+	cfg.Protocols.Rules[0].Host = "192.0.2.3"
+	require.Equal(t, []socket.L7Ports{{Host: "192.0.2.2", Proto: socket.L7ProtoDNS, Ports: []socket.Port{53}}}, s.L7Ports())
+}
+
+func TestRejectedReloadRestoresEarlierFilters(t *testing.T) {
+	cfg := offlineConfig(t)
+	s, err := New(cfg)
+	require.NoError(t, err)
+	t.Cleanup(s.Close)
+	ps := s.(*pcapSniffer)
+
+	// The second handle cannot compile a TCP port filter.
+	path := filepath.Join(t.TempDir(), "usb.pcap")
+	f, err := os.Create(path)
+	require.NoError(t, err)
+	require.NoError(t, pcapgo.NewWriter(f).WriteFileHeader(65535, layers.LinkTypeLinuxUSB))
+	require.NoError(t, f.Close())
+	other, err := New(&sniffer.Config{File: path})
+	require.NoError(t, err)
+	t.Cleanup(other.Close)
+	ps.handlers = append(ps.handlers, other.(*pcapSniffer).handlers...)
+	other.(*pcapSniffer).handlers = nil
+
+	next := *cfg
+	next.Protocols.Rules = []sniffer.ProtoRule{{Protocol: "http", Ports: []uint16{80}}}
+	require.Error(t, s.Reload(&next))
+	var count atomic.Int32
+	s.SetOnL4Packet(func(socket.L4Packet) { count.Add(1) })
+	ps.wg.Wait()
+	require.Equal(t, int32(1), count.Load(), "the earlier Ethernet handle must keep accepting UDP")
+}

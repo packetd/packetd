@@ -86,7 +86,7 @@ exporter:
 	}
 	require.Eventually(t, reachable, time.Second, 10*time.Millisecond)
 	st := socket.Tuple{SrcPort: 50111, DstPort: 18082}
-	port, pool := c.pps.DecideProto(st)
+	port, pool := c.pps.DecideProto(&socket.TCPSegment{Tuple: st})
 	require.NotNil(t, pool)
 	require.NotNil(t, pool.GetOrCreate(st, port))
 	const total = 256

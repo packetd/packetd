@@ -24,6 +24,7 @@ import (
 	"github.com/gopacket/gopacket"
 	"github.com/gopacket/gopacket/layers"
 	"github.com/gopacket/gopacket/pcap"
+	"github.com/hashicorp/go-multierror"
 	"github.com/pkg/errors"
 
 	"github.com/packetd/packetd/common/socket"
@@ -131,8 +132,12 @@ type pcapSniffer struct {
 }
 
 func New(conf *sniffer.Config) (sniffer.Sniffer, error) {
+	cfg, err := conf.Resolved()
+	if err != nil {
+		return nil, err
+	}
 	ps := &pcapSniffer{}
-	ps.conf.Store(conf)
+	ps.conf.Store(cfg)
 	ps.ctx, ps.cancel = context.WithCancel(context.Background())
 	if err := ps.makeHandlers(); err != nil {
 		ps.Close()
@@ -173,16 +178,30 @@ func (ps *pcapSniffer) Reload(conf *sniffer.Config) error {
 	if err := ps.ctx.Err(); err != nil {
 		return err
 	}
-	filter, err := conf.Protocols.CompileBPFFilter()
+	cfg, err := conf.Resolved()
 	if err != nil {
 		return err
 	}
-	for _, h := range ps.handlers {
+	filter, err := cfg.Protocols.CompileBPFFilter()
+	if err != nil {
+		return err
+	}
+	for i, h := range ps.handlers {
 		if err := h.setFilter(filter); err != nil {
+			// 不同设备可能使用不同链路类型，后续设备失败时恢复先前的过滤器。
+			previous, prevErr := ps.conf.Load().Protocols.CompileBPFFilter()
+			if prevErr != nil {
+				return multierror.Append(err, prevErr)
+			}
+			for _, changed := range ps.handlers[:i] {
+				if rollbackErr := changed.setFilter(previous); rollbackErr != nil {
+					err = multierror.Append(err, errors.Wrapf(rollbackErr, "restore filter on %s", changed.name))
+				}
+			}
 			return err
 		}
 	}
-	ps.conf.Store(conf)
+	ps.conf.Store(cfg)
 	return nil
 }
 

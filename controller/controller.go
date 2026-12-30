@@ -185,7 +185,7 @@ func (c *Controller) Start() error {
 
 	c.exp.Start()
 	c.snif.SetOnL4Packet(func(pkt socket.L4Packet) {
-		port, pool := c.pps.DecideProto(pkt.SocketTuple())
+		port, pool := c.pps.DecideProto(pkt)
 		if pool == nil {
 			return
 		}
@@ -222,10 +222,13 @@ func (c *Controller) Reload(conf *confengine.Config) error {
 		return err
 	}
 
-	if err := c.snif.Reload(&cfg); err != nil {
+	next, err := cfg.Resolved()
+	if err != nil {
 		return err
 	}
-	return c.pps.Reload(c.snif.L7Ports(), c.cfg.Decoder)
+	return c.pps.reloadWith(next.Protocols.L7Ports(), c.cfg.Decoder, func() error {
+		return c.snif.Reload(next)
+	})
 }
 
 func (c *Controller) Stop() {

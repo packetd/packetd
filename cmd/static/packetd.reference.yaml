@@ -42,7 +42,7 @@ sniffer.engine: pcap
 # ipVersion 指定监听 ipv4/ipv6 可选值为
 # - v4
 # - v6
-# 空值或其他非法值均代表同时监听两者
+# 空值代表同时监听两者，其他值会被拒绝
 sniffer.ipVersion: ''
 
 # Default: false
@@ -60,7 +60,8 @@ sniffer.blockNum: 16
 #  - name: 规则名称
 #  - protocol: 协议名称
 #  - ports: 端口号列表
-#  - host: Host 地址（可选）
+#  - host: IP 地址或主机名（可选），在加载和重载时解析，匹配任一通信端
+# 同一端口可分别使用 TCP 和 UDP。同一传输层和端口下，不同协议需指定互不重叠的主机地址。
 sniffer.protocols:
   rules:
 #    - name: "redis"

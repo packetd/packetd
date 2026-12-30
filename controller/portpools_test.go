@@ -30,13 +30,13 @@ func TestReloadDuringPoolStats(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(p.Close)
 	st := socket.Tuple{SrcPort: 51000, DstPort: 8080}
-	port, old := p.DecideProto(st)
+	port, old := p.DecideProto(&socket.TCPSegment{Tuple: st})
 	require.NotNil(t, old)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		for range 100 {
-			p.DecideProto(st)
+			p.DecideProto(&socket.TCPSegment{Tuple: st})
 			p.ActivePoolConns()
 			p.RangePoolStats(func(connstream.TupleStats) {})
 			p.RemoveExpired(time.Minute)
@@ -61,7 +61,7 @@ func TestPoolMetricsAccumulateAcrossProtocols(t *testing.T) {
 	t.Cleanup(p.Close)
 	for i, port := range []socket.Port{8080, 9090, 9090} {
 		st := socket.Tuple{SrcPort: socket.Port(51000 + i), DstPort: port}
-		_, pool := p.DecideProto(st)
+		_, pool := p.DecideProto(&socket.TCPSegment{Tuple: st})
 		require.NotNil(t, pool)
 		require.NotNil(t, pool.GetOrCreate(st, port))
 	}
@@ -75,7 +75,7 @@ func TestReloadKeepsPreviousTableOnError(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(p.Close)
 	st := socket.Tuple{SrcPort: 51000, DstPort: 8080}
-	port, pool := p.DecideProto(st)
+	port, pool := p.DecideProto(&socket.TCPSegment{Tuple: st})
 	require.NotNil(t, pool)
 	conn := pool.GetOrCreate(st, port)
 	require.NotNil(t, conn)
@@ -84,16 +84,16 @@ func TestReloadKeepsPreviousTableOnError(t *testing.T) {
 		{Proto: "unsupported", Ports: []socket.Port{9091}},
 	}, DecoderConfig{})
 	require.Error(t, err)
-	_, added := p.DecideProto(socket.Tuple{DstPort: 9090})
+	_, added := p.DecideProto(&socket.TCPSegment{Tuple: socket.Tuple{DstPort: 9090}})
 	require.Nil(t, added)
-	_, kept := p.DecideProto(st)
+	_, kept := p.DecideProto(&socket.TCPSegment{Tuple: st})
 	require.NotNil(t, kept)
 	require.Same(t, pool, kept)
 	require.Same(t, conn, kept.GetOrCreate(st, port))
 
 	p.Close()
 	require.ErrorIs(t, p.Reload(ports, DecoderConfig{}), context.Canceled)
-	_, removed := p.DecideProto(st)
+	_, removed := p.DecideProto(&socket.TCPSegment{Tuple: st})
 	require.Nil(t, removed)
 	require.Nil(t, kept.GetOrCreate(st, port))
 }
