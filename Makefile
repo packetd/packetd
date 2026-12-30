@@ -95,6 +95,7 @@ verify-docs: verify-config
 test-ci:
 	bash tests/ci-base-test.sh
 	bash tests/advisories-test.sh
+	python3 -B tests/security_test.py
 
 verify: test test-ci verify-docs test-replay
 	$(GO) mod tidy -diff

@@ -1,0 +1,21 @@
+name: Check runtime image
+description: Build, smoke test and audit the exact same local image
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        make image IMAGE=packetd:ci
+        test "$(docker image inspect packetd:ci --format '{{.Os}}/{{.Architecture}}')" = linux/amd64
+        docker run --rm packetd:ci version | grep -F "$GITHUB_SHA"
+        docker run --rm packetd:ci watch --help | grep -F -- '--pcap-file'
+    - shell: bash
+      run: bash tests/install-ci-tool.sh trivy
+    - shell: bash
+      run: bash tests/scan-image.sh
+    - if: always()
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      with:
+        name: image-audit
+        path: dist/image/
+        if-no-files-found: error

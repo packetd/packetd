@@ -8,29 +8,15 @@ out=$(cd "$out" && pwd)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
-scan() {
-  local name=$1 mode=$2
-  shift 2
-  govulncheck -format=json -mode="$mode" "$@" > "$out/$name.json"
-  # JSON mode reports findings on stdout. Empty or incompatible output is not a clean scan.
-  jq -es --arg mode "$mode" '
-    any(.[]; .config.scan_mode == $mode and .config.scan_level == "symbol") and
-    any(.[]; (.SBOM.modules | length) > 0 and (.SBOM.roots | length) > 0) and
-    all(.[] | select(has("finding")); (.finding.osv | test("^GO-[0-9]{4}-[0-9]+$")) and
-      (.finding.trace[0].module | length) > 0)
-  ' "$out/$name.json" > /dev/null || { echo "invalid $name scan" >&2; return 1; }
-  jq -r 'select(.finding.trace[0].function != null) | .finding.osv' "$out/$name.json" |
-    sort -u > "$out/$name.ids"
-}
+source tests/go-scan.sh
 {
   go version
   echo "head=$(git rev-parse HEAD)"
   echo "event=${GITHUB_EVENT_NAME:-local}"
   date -u '+scanned=%Y-%m-%dT%H:%M:%SZ'
 } > "$out/metadata.txt"
+prepare_database
 scan head source ./...
-jq -r 'select(.config) | "scanner=\(.config.scanner_version) db_updated=\(.config.db_last_modified)"' \
-  "$out/head.json" >> "$out/metadata.txt"
 go build -mod=readonly -ldflags='-s -w' -o "$work/packetd" .
 scan binary binary "$work/packetd"
 if [[ "${GITHUB_EVENT_NAME:-}" == schedule ||

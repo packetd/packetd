@@ -97,7 +97,7 @@ DNS 每个连接保留至多 64 个候选查询，在一分钟的采集时间内
 定时和手动入口需要默认分支已包含相应工作流。新分支验证使用 push。测试权限为只读，只有版本标签推送后的发布作业获得写权限。
 
 - CI 上传覆盖率，增量 lint 和安全检查在普通分支推送时对比与 origin/master 的共同祖先，PR 与 master 推送使用上述事件基线。Integration 运行回放、反例和 Linux 网卡测试。
-- Compatibility 运行原生回放和 Docker 启动检查。Robustness 在定时运行中延长 Fuzz 和资源检查时长，失败时保存 Fuzz 样本。
+- Compatibility 运行原生回放和 Docker 启动、组件及漏洞检查。Robustness 在定时运行中延长 Fuzz 和资源检查时长，失败时保存 Fuzz 样本。
 - Benchmark 在同一 Runner 上做协议性能对照。报告和原始样本通过 benchmark artifact 下载，检查失败时也保留已生成的文件。
 - Security 用 actionlint 检查工作流，并用 govulncheck 检查源码和本次构建的 packetd 二进制。源码可达或二进制符号命中任一公告都导致失败。
 - Release 在四个平台构建、解包、运行和验证校验和，下载 verified-release 后可用 `sha256sum -c SHA256SUMS` 核验。分支推送及手动运行均跳过发布。只有推送与 VERSION 一致的版本标签才创建 GitHub Release。
@@ -110,3 +110,11 @@ DNS 每个连接保留至多 64 个候选查询，在一分钟的采集时间内
 
 运行 `make image IMAGE=packetd:local`，再用 `docker run --rm packetd:local version` 检查 GitHash。
 直接使用 Docker 时需传入 `--build-arg COMMIT="$(git rev-parse HEAD)"`。更新 Go 时同步修改版本文件和 Dockerfile 的官方镜像版本与多架构摘要，运行原生及容器检查。
+
+### 数据库、镜像与发布包检查
+
+Security 每天下载一次 [Go 漏洞库快照](https://go.dev/doc/security/vuln/database)，同一个任务内的扫描共用这份快照。对比官方索引、压缩包和扫描报告中的修改时间，记录 SHA256。修改时间是公告版本信息，不能用距当前日期的天数推断下载失败。
+
+Compatibility 在 Docker 启动检查后按镜像 ID 运行 Trivy，另有每日镜像检查。本机可使用 Trivy 0.77.0 执行 `bash tests/scan-image.sh packetd:local`。查看 `image-audit` 中的完整 JSON 和 `policy.json`。缺少 Debian、libpcap 或 Go 清单，以及有可用修复版本的 HIGH、CRITICAL 记录均使检查失败。无可用修复的记录单列，维护者应根据上游状态复核影响并在有修复时更新。组件匹配和 Go 可达符号命中含义不同。
+
+Release 对四个归档独立核验文件名、SHA256、成员类型、平台、CGO、编译器、提交和版本，随后对解包文件运行二进制扫描。将四个平台的 archive 产物解压到同一目录，在对应提交运行 `bash tests/verify-release.sh dist`。检查报告见 `release-audit`。版本标签还会在发布前独立检查镜像，镜像只在当前任务内使用。

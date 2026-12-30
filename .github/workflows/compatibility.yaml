@@ -1,6 +1,8 @@
 name: Compatibility
 on:
   workflow_dispatch:
+  schedule:
+    - cron: '45 4 * * *'
   push:
     branches: [master, 'ci/**']
   pull_request:
@@ -15,6 +17,7 @@ concurrency:
 
 jobs:
   native:
+    if: github.event_name != 'schedule'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -44,8 +47,4 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
-      - run: |
-          make image IMAGE=packetd:ci
-          test "$(docker image inspect packetd:ci --format '{{.Os}}/{{.Architecture}}')" = linux/amd64
-          docker run --rm packetd:ci version | grep -F "$GITHUB_SHA"
-          docker run --rm packetd:ci watch --help | grep -F -- '--pcap-file'
+      - uses: ./.github/actions/check-image

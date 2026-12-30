@@ -3,6 +3,25 @@
 set -euo pipefail
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
+cat > "$tmp/curl" <<'FETCH'
+#!/usr/bin/env bash
+set -eu
+while [[ "$1" != -o ]]; do shift; done
+python3 - "$2" <<'FIXTURE'
+import sys, zipfile
+from pathlib import Path
+target = Path(sys.argv[1])
+meta = '{"modified":"2026-01-01T00:00:00Z"}'
+if target.suffix == ".zip":
+    with zipfile.ZipFile(target, "w") as z:
+        z.writestr("index/db.json", meta)
+        z.writestr("index/vulns.json", '[{"id":"GO-2000-0000"}]')
+        z.writestr("index/modules.json", '[{"path":"example.org"}]')
+        z.writestr("ID/GO-2000-0000.json", '{}')
+else:
+    target.write_text(meta)
+FIXTURE
+FETCH
 cat > "$tmp/go" <<'GO'
 #!/usr/bin/env bash
 case "$1" in
@@ -19,7 +38,11 @@ case "$SCENARIO" in
   empty) exit 0 ;;
   malformed) echo '{'; exit 0 ;;
 esac
-printf '{"config":{"scan_mode":"%s","scan_level":"symbol"}}\n' "$mode"
+updated=2026-01-01T00:00:00Z
+[[ "$SCENARIO" == stale && "$mode" == binary ]] && updated=2025-02-01T00:00:00Z
+[[ "$SCENARIO" == missing ]] && updated=''
+[[ "$SCENARIO" == wrongmode ]] && mode=other
+printf '{"config":{"scan_mode":"%s","scan_level":"symbol","db":"%s","db_last_modified":"%s","scanner_version":"fixture"}}\n' "$mode" "${3#-db=}" "$updated"
 if [[ "$SCENARIO" != incomplete ]]; then
   echo '{"SBOM":{"modules":[{"path":"example.org"}],"roots":["example.org"]}}'
 fi
@@ -29,7 +52,7 @@ if [[ "$SCENARIO" == "$mode" ]]; then
 fi
 if [[ "$SCENARIO" == failed && "$mode" == binary ]]; then exit 1; fi
 SCANNER
-chmod +x "$tmp/go" "$tmp/govulncheck"
+chmod +x "$tmp/curl" "$tmp/go" "$tmp/govulncheck"
 export PATH="$tmp:$PATH" GITHUB_EVENT_NAME=schedule GITHUB_STEP_SUMMARY="$tmp/summary"
 SCENARIO=clean bash tests/advisories.sh "$tmp/clean"
 for name in head binary base new; do test ! -s "$tmp/clean/$name.ids"; done
@@ -39,7 +62,7 @@ expect_failure() {
     exit 1
   fi
 }
-for scenario in source binary empty malformed incomplete failed; do
+for scenario in source binary empty malformed incomplete failed stale missing wrongmode; do
   expect_failure "$scenario" "$scenario"
 done
 grep -Fx GO-2000-0001 "$tmp/source/new.ids"
