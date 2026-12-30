@@ -448,13 +448,20 @@ func (c *L7TCPConn) getDecoder(st socket.Tuple) Decoder {
 		return c.r.d
 	}
 
+	if c.l != nil && c.r != nil {
+		return nil
+	}
+	d := c.createDecoder(st, c.serverPort)
+	// Some protocols need the connection's request state to frame a reply
+	// or to cancel a stream. Both directions run under the same lock.
+	if aware, ok := d.(interface{ BindMatcher(role.Matcher) }); ok {
+		aware.BindMatcher(c.matcher)
+	}
+	s := &socketDecoder{st: st, d: d}
 	if c.l == nil {
-		c.l = &socketDecoder{st: st, d: c.createDecoder(st, c.serverPort)}
-		return c.l.d
+		c.l = s
+	} else {
+		c.r = s
 	}
-	if c.r == nil {
-		c.r = &socketDecoder{st: st, d: c.createDecoder(st, c.serverPort)}
-		return c.r.d
-	}
-	return nil
+	return d
 }
