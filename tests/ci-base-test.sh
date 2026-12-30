@@ -3,15 +3,23 @@ set -euo pipefail
 
 scripts=$(cd "$(dirname "$0")" && pwd)
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
+trap 'cd "$scripts" && rm -rf "$tmp"' EXIT
 cd "$tmp"
 unset BENCH_BASE PR_BASE PUSH_BEFORE GITHUB_REF GITHUB_EVENT_NAME
-git init -q -b master
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES
+git init --bare -q -b master
 git config user.name "CI Test"
 git config user.email ci@example.invalid
 git config commit.gpgsign false
 git config core.hooksPath /dev/null
-commit() { git add file; git commit -qm "$1"; git rev-parse HEAD; }
+# Construct only the necessary history. No checkout, worktree hooks or index.
+commit() {
+  local blob tree message=$1
+  shift
+  blob=$(git hash-object -w --stdin < file)
+  tree=$(printf '100644 blob %s\tfile\n' "$blob" | git mktree)
+  git commit-tree "$tree" -m "$message" "$@"
+}
 base() { bash "$scripts/ci-base.sh" "$@"; }
 expect_failure() {
   if base "$@" 2>/dev/null; then
@@ -21,12 +29,14 @@ expect_failure() {
 }
 printf 'base\n' > file
 first=$(commit base)
+git update-ref HEAD "$first"
 git update-ref refs/remotes/origin/master "$first"
 expect_failure
 printf 'bad whitespace  \n' >> file
-second=$(commit bad)
+second=$(commit bad -p "$first")
 printf 'last\n' >> file
-head=$(commit last)
+head=$(commit last -p "$second")
+git update-ref HEAD "$head"
 git update-ref refs/remotes/origin/master "$head"
 export GITHUB_EVENT_NAME=push GITHUB_REF=refs/heads/master PUSH_BEFORE=$first
 [[ "$(base)" == "$first" && "$(base benchmark)" == "$first" ]]
@@ -38,10 +48,8 @@ grep -F 'trailing whitespace' diff.log
 PUSH_BEFORE=$head expect_failure
 PUSH_BEFORE=0000000000000000000000000000000000000000 expect_failure
 PUSH_BEFORE=eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee expect_failure
-git switch -q -c rewritten "$first"
-echo rewrite >> file
-other=$(commit rewrite)
-git switch -q master
+echo rewrite > file
+other=$(commit rewrite -p "$first")
 PUSH_BEFORE=$other expect_failure
 git update-ref refs/remotes/origin/master "$first"
 export GITHUB_REF=refs/heads/ci/test PUSH_BEFORE=$second
