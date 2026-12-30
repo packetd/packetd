@@ -166,9 +166,11 @@ func TestClosedTupleRejectsLatePackets(t *testing.T) {
 	// Reusing the same ports for a new handshake must bypass the tombstone.
 	tcp := &layers.TCP{SrcPort: 51000, DstPort: 8080, ACK: true}
 	pkt := sniffer.ParseTCPPacket(time.Now(), tcp)
+	require.NotNil(t, pkt)
 	require.Nil(t, protocol.ConnForPacket(p, pkt, 8080))
 	tcp.SYN, tcp.ACK = true, false
 	pkt = sniffer.ParseTCPPacket(time.Now(), tcp)
+	require.NotNil(t, pkt)
 	next := protocol.ConnForPacket(p, pkt, 8080)
 	require.NotNil(t, next)
 	require.Same(t, next, p.GetOrCreate(st.Mirror(), 8080))

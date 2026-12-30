@@ -177,9 +177,9 @@ func TestHeadersOnlyOnEstablishedConnection(t *testing.T) {
 	for i := 1; i < len(wire); i++ {
 		got := decodeParts(t, false, wire[:i], wire[i:])
 		require.Len(t, got, len(ids), "cut at byte %d", i)
-		for k, id := range ids {
-			r := got[k].Obj.(*Request)
-			require.Equal(t, uint32(id), r.StreamID)
+		for k, obj := range got {
+			r := obj.Obj.(*Request)
+			require.Equal(t, uint32(ids[k]), r.StreamID)
 			require.Equal(t, "GET", r.Method)
 			require.Equal(t, "/", r.Path)
 		}

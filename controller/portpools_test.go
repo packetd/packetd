@@ -87,6 +87,7 @@ func TestReloadKeepsPreviousTableOnError(t *testing.T) {
 	_, added := p.DecideProto(socket.Tuple{DstPort: 9090})
 	require.Nil(t, added)
 	_, kept := p.DecideProto(st)
+	require.NotNil(t, kept)
 	require.Same(t, pool, kept)
 	require.Same(t, conn, kept.GetOrCreate(st, port))
 

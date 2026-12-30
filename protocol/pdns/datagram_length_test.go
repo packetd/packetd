@@ -42,7 +42,8 @@ func TestDatagramRecordLength(t *testing.T) {
 		{dnsmessage.TypeSOA, append([]byte{0xc0, 12, 0xc0, 12}, make([]byte, 20)...)},
 	} {
 		for _, count := range []int{7, 9, 11} { // ANCOUNT, NSCOUNT, ARCOUNT
-			msg := buildQuestionMessage(dnsmessage.Question{Name: dnsmessage.MustNewName("example.test."), Type: tc.kind, Class: dnsmessage.ClassINET})
+			msg := buildQuestionMessage(t, dnsmessage.Question{Name: dnsmessage.MustNewName("example.test."), Type: tc.kind, Class: dnsmessage.ClassINET})
+			require.GreaterOrEqual(t, len(msg), 12)
 			msg[2], msg[count] = 0x80, 1
 			// Owner references the first question. Only vary the declared RDLENGTH.
 			msg = append(msg, 0xc0, 12, 0, byte(tc.kind), 0, 1, 0, 0, 0, 1, 0, 0)
