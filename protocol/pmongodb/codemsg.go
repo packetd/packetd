@@ -22,11 +22,11 @@ import (
 //go:embed codemsg.list
 var codeMsgContent string
 
-var codeMessages = map[int32]string{}
+var codeMessages = parseCodeMessages(codeMsgContent)
 
-func init() {
-	codeMessages = make(map[int32]string)
-	for _, s := range strings.Split(codeMsgContent, "\n") {
+func parseCodeMessages(content string) map[int32]string {
+	messages := make(map[int32]string)
+	for _, s := range strings.Split(content, "\n") {
 		if s == "" {
 			continue
 		}
@@ -35,11 +35,12 @@ func init() {
 			continue
 		}
 
-		code, err := strconv.Atoi(strings.TrimSpace(fields[0]))
+		code, err := strconv.ParseInt(strings.TrimSpace(fields[0]), 10, 32)
 		if err != nil {
 			continue
 		}
 		msg := strings.TrimSpace(fields[1])
-		codeMessages[int32(code)] = msg
+		messages[int32(code)] = msg
 	}
+	return messages
 }
