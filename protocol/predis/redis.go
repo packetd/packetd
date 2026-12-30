@@ -29,7 +29,7 @@ func init() {
 // NewConnPool 创建 Redis 协议连接池
 func NewConnPool(opts common.Options) protocol.ConnPool {
 	return protocol.NewL7TCPConnPool(
-		role.NewSingleMatcher,
+		role.NewFIFOMatcher,
 		func(pair *role.Pair) socket.RoundTrip {
 			return &RoundTrip{
 				request:  pair.Request.Obj.(*Request),
