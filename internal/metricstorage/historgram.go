@@ -103,7 +103,7 @@ func bucketLabels(base labels.Labels, key string) labels.Labels {
 	return out
 }
 
-func (h *Histogram) WritePrometheus(w io.Writer) {
+func (h *Histogram) WritePrometheus(w io.Writer) error {
 	h.mut.RLock()
 	defer h.mut.RUnlock()
 
@@ -111,18 +111,23 @@ func (h *Histogram) WritePrometheus(w io.Writer) {
 		lbs := bucketLabels(inst.lbs, "le")
 		for i, le := range h.bounds {
 			lbs[len(inst.lbs)].Value = le
-			WritePrometheus(w, ConstMetric{
+			if err := WritePrometheus(w, ConstMetric{
 				Name:   h.name + "_bucket",
 				Labels: lbs,
 				Value:  inst.vals[i],
-			})
+			}); err != nil {
+				return err
+			}
 		}
 
-		WritePrometheus(w,
+		if err := WritePrometheus(w,
 			ConstMetric{Name: h.name + "_sum", Labels: inst.lbs, Value: inst.sum},
 			ConstMetric{Name: h.name + "_count", Labels: inst.lbs, Value: inst.count},
-		)
+		); err != nil {
+			return err
+		}
 	}
+	return nil
 }
 
 func (h *Histogram) PrompbSeriess() []prompb.TimeSeries {

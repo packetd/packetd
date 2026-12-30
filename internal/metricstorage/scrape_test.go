@@ -61,10 +61,10 @@ func TestConcurrentHistogramReaders(t *testing.T) {
 
 func TestPrometheusSampleEncoding(t *testing.T) {
 	var out bytes.Buffer
-	WritePrometheus(&out,
+	require.NoError(t, WritePrometheus(&out,
 		ConstMetric{Name: "first", Labels: labels.Labels{{Name: "service", Value: "a\\b\"c\nd"}, {Name: "code", Value: "200"}}, Value: 0.12345678},
 		ConstMetric{Name: "next", Value: math.Inf(1)},
-		ConstMetric{Name: "last", Value: math.NaN()})
+		ConstMetric{Name: "last", Value: math.NaN()}))
 	require.Equal(t, "first{service=\"a\\\\b\\\"c\\nd\",code=\"200\"} 0.123457\nnext{} +Inf\nlast{} NaN\n", out.String())
 }
 
@@ -72,7 +72,7 @@ func TestBucketLabelsStayIndependent(t *testing.T) {
 	h := NewHistogram("duration", time.Minute, []float64{0.5, 1})
 	h.Observe(0.7, labels.Labels{{Name: "service", Value: "test"}})
 	var out bytes.Buffer
-	h.WritePrometheus(&out)
+	require.NoError(t, h.WritePrometheus(&out))
 	require.Equal(t, `duration_bucket{service="test",le="0.5"} 0.000000
 duration_bucket{service="test",le="1"} 1.000000
 duration_bucket{service="test",le="+Inf"} 1.000000

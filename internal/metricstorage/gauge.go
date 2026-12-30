@@ -73,17 +73,20 @@ func (g *Gauge) RemoveExpired() {
 	}
 }
 
-func (g *Gauge) WritePrometheus(w io.Writer) {
+func (g *Gauge) WritePrometheus(w io.Writer) error {
 	g.mut.RLock()
 	defer g.mut.RUnlock()
 
 	for _, inst := range g.gauges {
-		WritePrometheus(w, ConstMetric{
+		if err := WritePrometheus(w, ConstMetric{
 			Name:   g.name,
 			Labels: inst.lbs,
 			Value:  inst.val,
-		})
+		}); err != nil {
+			return err
+		}
 	}
+	return nil
 }
 
 func (g *Gauge) PrompbSeriess() []prompb.TimeSeries {

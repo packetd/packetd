@@ -113,12 +113,16 @@ func (h *vmHistogram) visitNonZeroBuckets(f func(vmrange string, count uint64)) 
 	h.mu.Unlock()
 }
 
-func (h *vmHistogram) marshalTo(name string, w io.Writer) {
+func (h *vmHistogram) marshalTo(name string, w io.Writer) error {
+	var writeErr error
 	countTotal := uint64(0)
 	lbs := bucketLabels(h.lbs, "vmrange")
 	h.visitNonZeroBuckets(func(vmrange string, count uint64) {
 		lbs[len(h.lbs)].Value = vmrange
-		WritePrometheus(w, ConstMetric{
+		if writeErr != nil {
+			return
+		}
+		writeErr = WritePrometheus(w, ConstMetric{
 			Name:   name + "_bucket",
 			Labels: lbs,
 			Value:  float64(count),
@@ -126,11 +130,10 @@ func (h *vmHistogram) marshalTo(name string, w io.Writer) {
 		countTotal += count
 	})
 
-	if countTotal == 0 {
-		return
+	if writeErr != nil || countTotal == 0 {
+		return writeErr
 	}
-
-	WritePrometheus(w,
+	return WritePrometheus(w,
 		ConstMetric{Name: name + "_sum", Labels: h.lbs, Value: h.getSum()},
 		ConstMetric{Name: name + "_count", Labels: h.lbs, Value: float64(countTotal)},
 	)
@@ -203,13 +206,16 @@ func (h *VmHistogram) RemoveExpired() {
 	}
 }
 
-func (h *VmHistogram) WritePrometheus(w io.Writer) {
+func (h *VmHistogram) WritePrometheus(w io.Writer) error {
 	h.mut.RLock()
 	defer h.mut.RUnlock()
 
 	for _, inst := range h.histograms {
-		inst.marshalTo(h.name, w)
+		if err := inst.marshalTo(h.name, w); err != nil {
+			return err
+		}
 	}
+	return nil
 }
 
 func (h *VmHistogram) PrompbSeriess() []prompb.TimeSeries {

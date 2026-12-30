@@ -211,16 +211,24 @@ func (s *Set) WritePrometheus(w io.Writer) {
 	defer s.mut.RUnlock()
 
 	for _, inst := range s.counters {
-		inst.WritePrometheus(w)
+		if err := inst.WritePrometheus(w); err != nil {
+			return
+		}
 	}
 	for _, inst := range s.gauges {
-		inst.WritePrometheus(w)
+		if err := inst.WritePrometheus(w); err != nil {
+			return
+		}
 	}
 	for _, inst := range s.histograms {
-		inst.WritePrometheus(w)
+		if err := inst.WritePrometheus(w); err != nil {
+			return
+		}
 	}
 	for _, inst := range s.vmHistograms {
-		inst.WritePrometheus(w)
+		if err := inst.WritePrometheus(w); err != nil {
+			return
+		}
 	}
 }
 
@@ -266,7 +274,7 @@ func (s *Set) WriteRequest() *prompb.WriteRequest {
 
 // Format a complete sample before writing it. A histogram scrape may
 // produce thousands of samples sharing the same label set.
-func WritePrometheus(w io.Writer, metrics ...ConstMetric) {
+func WritePrometheus(w io.Writer, metrics ...ConstMetric) error {
 	buf := bytebufferpool.Get()
 	defer bytebufferpool.Put(buf)
 	for _, m := range metrics {
@@ -284,10 +292,13 @@ func WritePrometheus(w io.Writer, metrics ...ConstMetric) {
 		line = append(line, '}', ' ')
 		line = strconv.AppendFloat(line, m.Value, 'f', 6, 64)
 		buf.B = append(line, '\n')
-		if _, err := w.Write(buf.B); err != nil {
-			return
+		if n, err := w.Write(buf.B); err != nil {
+			return err
+		} else if n != len(buf.B) {
+			return io.ErrShortWrite
 		}
 	}
+	return nil
 }
 
 func appendLabelValue(dst []byte, s string) []byte {
