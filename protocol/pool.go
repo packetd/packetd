@@ -15,7 +15,6 @@ package protocol
 
 import (
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/pkg/errors"
@@ -299,6 +298,10 @@ type socketDecoder struct {
 //
 // conn 内置 connstream.Conn 且根据传入的 CreateDecoderFunc 注册解析函数
 type L7TCPConn struct {
+	// 按连接串行处理和交付数据包，等待下游时不占用状态锁。
+	packets sync.Mutex
+	ready   []socket.RoundTrip
+
 	mut        sync.Mutex
 	conn       *connstream.Conn
 	serverPort socket.Port
@@ -306,8 +309,7 @@ type L7TCPConn struct {
 
 	l, r *socketDecoder
 
-	once     sync.Once
-	released atomic.Bool
+	released bool // 与解码器的创建、使用和释放一起由 mut 保护
 
 	createRoundTrip CreateRoundTripFunc
 	createDecoder   CreateDecoderFunc
@@ -326,39 +328,63 @@ func NewL7Conn(conn *connstream.Conn, serverPort socket.Port, matcher role.Match
 
 // IsClosed 判断链接是否已经关闭
 func (c *L7TCPConn) IsClosed() bool {
+	c.mut.Lock()
+	defer c.mut.Unlock()
 	return c.conn.IsClosed()
 }
 
 // Free 释放资源
 func (c *L7TCPConn) Free() {
-	// 确保仅释放一次资源即可
-	c.once.Do(func() {
-		c.released.Store(true)
-		if c.l != nil && c.l.d != nil {
-			c.l.d.Free()
-		}
-		if c.r != nil && c.r.d != nil {
-			c.r.d.Free()
-		}
-	})
+	c.mut.Lock()
+	defer c.mut.Unlock()
+	if c.released {
+		return
+	}
+	c.released = true
+	if c.l != nil && c.l.d != nil {
+		c.l.d.Free()
+	}
+	if c.r != nil && c.r.d != nil {
+		c.r.d.Free()
+	}
 }
 
 func (c *L7TCPConn) ActiveAt() time.Time {
+	c.mut.Lock()
+	defer c.mut.Unlock()
 	return c.conn.ActiveAt()
 }
 
 func (c *L7TCPConn) Stats() []connstream.TupleStats {
+	c.mut.Lock()
+	defer c.mut.Unlock()
 	return c.conn.Stats()
 }
 
 // OnL4Packet 处理 L4 数据包
 func (c *L7TCPConn) OnL4Packet(pkt socket.L4Packet, ch chan<- socket.RoundTrip) error {
-	if c.released.Load() {
-		return nil
+	c.packets.Lock()
+	defer c.packets.Unlock()
+	err := c.decodePacket(pkt)
+	for i, rt := range c.ready {
+		ch <- rt
+		c.ready[i] = nil
 	}
+	// 常见的单次配对复用槽位，避免多路复用峰值常驻连接。
+	if cap(c.ready) > 1 {
+		c.ready = nil
+	} else {
+		c.ready = c.ready[:0]
+	}
+	return err
+}
 
+func (c *L7TCPConn) decodePacket(pkt socket.L4Packet) error {
 	c.mut.Lock()
 	defer c.mut.Unlock()
+	if c.released {
+		return nil
+	}
 
 	d := c.getDecoder(pkt.SocketTuple())
 	err := c.conn.Write(pkt, func(r zerocopy.Reader) {
@@ -382,7 +408,7 @@ func (c *L7TCPConn) OnL4Packet(pkt socket.L4Packet, ch chan<- socket.RoundTrip) 
 			if !roundTrip.Validate() {
 				continue
 			}
-			ch <- roundTrip
+			c.ready = append(c.ready, roundTrip)
 		}
 	})
 
