@@ -165,7 +165,7 @@ func (c *Controller) Start() error {
 		if pool == nil {
 			return
 		}
-		conn := pool.GetOrCreate(pkt.SocketTuple(), port)
+		conn := protocol.ConnForPacket(pool, pkt, port)
 		if conn == nil {
 			return
 		}

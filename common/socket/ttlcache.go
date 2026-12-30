@@ -16,8 +16,6 @@ package socket
 import (
 	"sync"
 	"time"
-
-	"github.com/packetd/packetd/internal/fasttime"
 )
 
 type TTLCache struct {
@@ -58,8 +56,7 @@ func (tc *TTLCache) Has(tuple Tuple) bool {
 		return false
 	}
 
-	// 过期时间不要求非常精准 这里使用 UNIX 时间戳即可
-	return fasttime.UnixTimestamp() > v.Unix()
+	return time.Now().Before(v)
 }
 
 func (tc *TTLCache) Count() int {

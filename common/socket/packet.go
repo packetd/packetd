@@ -73,6 +73,7 @@ type L4Packet interface {
 type TCPSegment struct {
 	Tuple   Tuple
 	Time    time.Time
+	SYN     bool
 	FIN     bool
 	Seq     uint32
 	Payload []byte

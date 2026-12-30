@@ -136,12 +136,12 @@ func (cp *connPool) Delete(st socket.Tuple) {
 	cp.mut.Lock()
 	defer cp.mut.Unlock()
 
-	conn, ok := cp.conns[st]
-	if !ok {
+	conn := cp.getConnLocked(st)
+	if conn == nil {
 		return
 	}
 
-	// st 成对出现 也要成对删除
+	// 只保存首次看到的方向，从任一方向都可以关闭连接。
 	conn.Free()
 	delete(cp.conns, st)
 	delete(cp.conns, st.Mirror())
@@ -151,12 +151,23 @@ func (cp *connPool) Delete(st socket.Tuple) {
 	}
 }
 
+// ConnForPacket 根据报文查找或创建连接。
+func ConnForPacket(pool ConnPool, pkt socket.L4Packet, serverPort socket.Port) Conn {
+	// 新的握手允许复用刚关闭的四元组，旧连接的尾包仍受冻结期限制。
+	if tcp, ok := pkt.(*socket.TCPSegment); ok && tcp.SYN {
+		if cp, ok := pool.(*connPool); ok {
+			return cp.getOrCreate(tcp.Tuple, serverPort, true)
+		}
+	}
+	return pool.GetOrCreate(pkt.SocketTuple(), serverPort)
+}
+
 // GetOrCreate 获取或者创建一个链接实例
 func (cp *connPool) GetOrCreate(st socket.Tuple, serverPort socket.Port) Conn {
-	if cp.frozen != nil && cp.frozen.Has(st) {
-		return nil
-	}
+	return cp.getOrCreate(st, serverPort, false)
+}
 
+func (cp *connPool) getOrCreate(st socket.Tuple, serverPort socket.Port, handshake bool) Conn {
 	cp.mut.RLock()
 	conn := cp.getConnLocked(st)
 	cp.mut.RUnlock()
@@ -171,9 +182,14 @@ func (cp *connPool) GetOrCreate(st socket.Tuple, serverPort socket.Port) Conn {
 		return conn
 	}
 
+	if cp.conns == nil {
+		return nil
+	}
+	if !handshake && cp.frozen != nil && (cp.frozen.Has(st) || cp.frozen.Has(st.Mirror())) {
+		return nil
+	}
 	conn = cp.createConn(st, serverPort)
 	cp.conns[st] = conn
-	cp.conns[st.Mirror()] = conn
 	return conn
 }
 
@@ -192,21 +208,24 @@ func (cp *connPool) OnStats(f func(connstream.TupleStats)) {
 
 // Clean 清理资源 调用后请勿再次使用
 func (cp *connPool) Clean() {
+	cp.mut.Lock()
+	defer cp.mut.Unlock()
+	if cp.conns == nil {
+		return
+	}
 	if cp.frozen != nil {
 		cp.frozen.Close()
 	}
-
-	cp.mut.Lock()
-	defer cp.mut.Unlock()
-
-	for st, conn := range cp.conns {
+	for _, conn := range cp.conns {
 		conn.Free()
-		delete(cp.conns, st)
 	}
+	cp.conns = nil
 }
 
 // ActiveConns 返回活跃的 Connection 数量
 func (cp *connPool) ActiveConns() int {
+	cp.mut.RLock()
+	defer cp.mut.RUnlock()
 	return len(cp.conns)
 }
 

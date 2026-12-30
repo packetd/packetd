@@ -164,9 +164,10 @@ type Conn struct {
 // 传入的 tuple 仅为标识链接的两端的 socket.Tuple
 func NewConn(st socket.Tuple, f CreateStreamFunc) *Conn {
 	return &Conn{
-		pipe: &pipe{createStream: f},
-		l:    st,
-		r:    st.Mirror(),
+		activeAt: fasttime.UnixTimestamp(),
+		pipe:     &pipe{createStream: f},
+		l:        st,
+		r:        st.Mirror(),
 	}
 }
 

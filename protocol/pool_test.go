@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gopacket/gopacket/layers"
 	"github.com/stretchr/testify/require"
 
 	"github.com/packetd/packetd/common"
@@ -25,6 +26,7 @@ import (
 	"github.com/packetd/packetd/connstream"
 	"github.com/packetd/packetd/protocol"
 	"github.com/packetd/packetd/protocol/phttp2"
+	"github.com/packetd/packetd/sniffer"
 )
 
 type trackedDecoder struct {
@@ -114,4 +116,60 @@ func TestBackpressureAllowsConnectionCleanup(t *testing.T) {
 		t.Fatalf("missing second pair, error %v", err)
 	}
 	require.NoError(t, <-done)
+}
+
+func TestPoolTracksConnectionOnce(t *testing.T) {
+	p := phttp2.NewConnPool(common.NewOptions())
+	defer p.Clean()
+	st := socket.Tuple{SrcPort: 51000, DstPort: 8080}
+	conn := p.GetOrCreate(st, 8080)
+	require.NotNil(t, conn)
+	require.Zero(t, p.RemoveExpired(5*time.Minute), "must survive the gap before the first packet")
+	require.Same(t, conn, p.GetOrCreate(st.Mirror(), 8080))
+	require.Equal(t, 1, p.ActiveConns())
+	require.NoError(t, conn.OnL4Packet(&socket.TCPSegment{Tuple: st, Seq: 1, Payload: []byte{0, 0, 1}}, nil))
+	var samples []connstream.TupleStats
+	p.OnStats(func(s connstream.TupleStats) { samples = append(samples, s) })
+	require.Len(t, samples, 1)
+	require.Equal(t, uint64(1), samples[0].Stats.ReceivedPackets)
+	require.Equal(t, 1, p.RemoveExpired(-time.Second))
+	require.Zero(t, p.ActiveConns())
+}
+
+func TestConcurrentPoolAccounting(t *testing.T) {
+	p := phttp2.NewConnPool(common.NewOptions())
+	defer p.Clean()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for range 1000 {
+			_ = p.ActiveConns()
+		}
+	}()
+	for i := range 100 {
+		p.GetOrCreate(socket.Tuple{SrcPort: socket.Port(51000 + i), DstPort: 8080}, 8080)
+		p.RemoveExpired(-time.Second)
+	}
+	<-done
+}
+
+func TestClosedTupleRejectsLatePackets(t *testing.T) {
+	st := socket.Tuple{SrcPort: 51000, DstPort: 8080}
+	p := phttp2.NewConnPool(common.NewOptions())
+	defer p.Clean()
+	p.GetOrCreate(st, 8080)
+	p.Delete(st.Mirror())
+	require.Zero(t, p.ActiveConns())
+	require.Nil(t, p.GetOrCreate(st, 8080))
+	require.Nil(t, p.GetOrCreate(st.Mirror(), 8080))
+
+	// Reusing the same ports for a new handshake must bypass the tombstone.
+	tcp := &layers.TCP{SrcPort: 51000, DstPort: 8080, ACK: true}
+	pkt := sniffer.ParseTCPPacket(time.Now(), tcp)
+	require.Nil(t, protocol.ConnForPacket(p, pkt, 8080))
+	tcp.SYN, tcp.ACK = true, false
+	pkt = sniffer.ParseTCPPacket(time.Now(), tcp)
+	next := protocol.ConnForPacket(p, pkt, 8080)
+	require.NotNil(t, next)
+	require.Same(t, next, p.GetOrCreate(st.Mirror(), 8080))
 }
