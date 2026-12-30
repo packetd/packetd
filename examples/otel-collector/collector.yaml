@@ -1,0 +1,41 @@
+extensions:
+  file_storage:
+    directory: /data
+    fsync: true
+
+receivers:
+  otlp:
+    protocols:
+      http:
+        endpoint: 0.0.0.0:4318
+
+exporters:
+  otlp_http:
+    endpoint: http://backend:4318
+    timeout: 3s
+    sending_queue:
+      enabled: true
+      storage: file_storage
+      num_consumers: 1
+      queue_size: ${env:QUEUE_REQUESTS:-1024}
+    retry_on_failure:
+      enabled: true
+      initial_interval: 500ms
+      max_interval: 3s
+      max_elapsed_time: 10m
+
+service:
+  extensions: [file_storage]
+  telemetry:
+    metrics:
+      readers:
+        - pull:
+            exporter:
+              prometheus:
+                host: 0.0.0.0
+                port: 8888
+  pipelines:
+    traces:
+      receivers: [otlp]
+      # Keep the durable exporter queue ahead of any asynchronous batching.
+      exporters: [otlp_http]

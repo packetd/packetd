@@ -38,15 +38,22 @@ type Histogram struct {
 	mut        sync.RWMutex
 	name       string
 	bucket     []float64
+	bounds     []string
 	histograms map[uint64]*histogram
 	expired    time.Duration
 }
 
 func NewHistogram(name string, expired time.Duration, bucket []float64) *Histogram {
+	buckets := append(append([]float64(nil), bucket...), math.Inf(+1))
+	bounds := make([]string, len(buckets))
+	for i, v := range buckets {
+		bounds[i] = strconv.FormatFloat(v, 'f', -1, 64)
+	}
 	return &Histogram{
 		name:       name,
 		expired:    expired,
-		bucket:     append(bucket, math.Inf(+1)),
+		bucket:     buckets,
+		bounds:     bounds,
 		histograms: make(map[uint64]*histogram),
 	}
 }
@@ -87,16 +94,26 @@ func (h *Histogram) RemoveExpired() {
 	}
 }
 
+// A single scrape owns this scratch slice. The stored labels may be shared
+// by several histograms and by concurrent Prometheus and remote-write readers.
+func bucketLabels(base labels.Labels, key string) labels.Labels {
+	out := make(labels.Labels, len(base)+1)
+	copy(out, base)
+	out[len(base)].Name = key
+	return out
+}
+
 func (h *Histogram) WritePrometheus(w io.Writer) {
 	h.mut.RLock()
 	defer h.mut.RUnlock()
 
 	for _, inst := range h.histograms {
-		for i, bucket := range h.bucket {
-			le := strconv.FormatFloat(bucket, 'f', -1, 64)
+		lbs := bucketLabels(inst.lbs, "le")
+		for i, le := range h.bounds {
+			lbs[len(inst.lbs)].Value = le
 			WritePrometheus(w, ConstMetric{
 				Name:   h.name + "_bucket",
-				Labels: append(inst.lbs, labels.Label{Name: "le", Value: le}),
+				Labels: lbs,
 				Value:  inst.vals[i],
 			})
 		}
@@ -114,11 +131,12 @@ func (h *Histogram) PrompbSeriess() []prompb.TimeSeries {
 
 	var seriess []prompb.TimeSeries
 	for _, inst := range h.histograms {
-		for i, bucket := range h.bucket {
-			le := strconv.FormatFloat(bucket, 'f', -1, 64)
+		lbs := bucketLabels(inst.lbs, "le")
+		for i, le := range h.bounds {
+			lbs[len(inst.lbs)].Value = le
 			tss := ToPrompbTimeSeries(ConstMetric{
 				Name:   h.name + "_bucket",
-				Labels: append(inst.lbs, labels.Label{Name: "le", Value: le}),
+				Labels: lbs,
 				Value:  inst.vals[i],
 			})
 			seriess = append(seriess, tss...)

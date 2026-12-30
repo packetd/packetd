@@ -1,0 +1,48 @@
+# Scrape /protocol/metrics. Enable request.service and the two explicit status
+# labels in roundtripstometrics. HTTP status alone cannot identify an RPC error.
+groups:
+  - name: packetd-grpc
+    interval: 1m
+    rules:
+      - record: job_service:packetd_grpc_requests:rate5m
+        expr: sum by (job, service) (rate(grpc_requests_total{grpc_status_code=~"[0-9]|1[0-6]"}[5m]))
+      - record: job_service:packetd_grpc_non_ok:rate5m
+        expr: |
+          sum by (job, service) (rate(grpc_requests_total{grpc_status_code=~"[1-9]|1[0-6]"}[5m]))
+          or (0 * job_service:packetd_grpc_requests:rate5m)
+      - record: job_service:packetd_grpc_non_ok:ratio5m
+        expr: |
+          job_service:packetd_grpc_non_ok:rate5m
+          / (job_service:packetd_grpc_requests:rate5m > 0)
+      - record: job_service:packetd_grpc_unknown:rate5m
+        expr: |
+          sum by (job, service) (rate(grpc_requests_total{grpc_status_code="2"}[5m]))
+          or (0 * job_service:packetd_grpc_requests:rate5m)
+      - record: job_service:packetd_grpc_http_errors:rate5m
+        expr: |
+          sum by (job, service) (rate(grpc_requests_total{http_status_code=~"[45][0-9]{2}"}[5m]))
+          or (0 * sum by (job, service) (rate(grpc_requests_total{http_status_code=~"[1-5][0-9]{2}"}[5m])))
+      - record: job:packetd_grpc_all:rate5m
+        expr: sum by (job) (rate(grpc_requests_total[5m]))
+      - record: job:packetd_grpc_status_coverage:ratio5m
+        expr: |
+          (sum by (job) (job_service:packetd_grpc_requests:rate5m) or (0 * job:packetd_grpc_all:rate5m))
+          / (job:packetd_grpc_all:rate5m > 0)
+      - alert: PacketdGRPCNonOKHigh
+        expr: |
+          (job_service:packetd_grpc_non_ok:ratio5m > 0.05)
+          and (job_service:packetd_grpc_requests:rate5m >= 1)
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'Non-OK gRPC calls exceed 5% for {{ $labels.job }} / {{ $labels.service }}'
+      - alert: PacketdGRPCStatusCoverageLow
+        expr: |
+          (job:packetd_grpc_status_coverage:ratio5m < 0.99)
+          and (job:packetd_grpc_all:rate5m >= 1)
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'Less than 99% of gRPC traffic has explicit status labels for {{ $labels.job }}'

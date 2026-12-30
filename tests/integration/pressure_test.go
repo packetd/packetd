@@ -23,6 +23,7 @@ import (
 type traceAgent struct {
 	log     string
 	stop    func()
+	kill    func()
 	metrics func() map[string]float64
 	send    func()
 }
@@ -78,7 +79,7 @@ exporter:
 `, server, iface, rules.String(), enabled, endpoint, options)
 	path := filepath.Join(t.TempDir(), "agent.yaml")
 	require.NoError(t, os.WriteFile(path, []byte(cfg), 0600))
-	log, stop := start(t, "agent", "--config", path)
+	log, stop, kill := startProcess(t, "agent", "--config", path)
 	client := http.Client{Timeout: time.Second}
 	metrics := func() map[string]float64 {
 		r, err := client.Get("http://" + server + "/metrics")
@@ -87,7 +88,7 @@ exporter:
 		}
 		defer func() { _ = r.Body.Close() }()
 		b, err := io.ReadAll(r.Body)
-		if err != nil || r.StatusCode != 200 {
+		if err != nil || r.StatusCode != http.StatusOK {
 			return nil
 		}
 		m := map[string]float64{}
@@ -108,7 +109,7 @@ exporter:
 		b, _ := os.ReadFile(log)
 		return bytes.Contains(b, []byte("sniffer add device")) && len(metrics()) > 0
 	}, 10*time.Second, 50*time.Millisecond)
-	return traceAgent{log, stop, metrics, func() {
+	return traceAgent{log: log, stop: stop, kill: kill, metrics: metrics, send: func() {
 		for _, send := range sends {
 			send()
 		}
@@ -135,7 +136,7 @@ func TestTracePressure(t *testing.T) {
 				b, err := io.ReadAll(r.Body)
 				req := ptraceotlp.NewExportRequest()
 				if err != nil || req.UnmarshalProto(b) != nil {
-					http.Error(w, "bad request", 400)
+					http.Error(w, "bad request", http.StatusBadRequest)
 					return
 				}
 				received.Add(int64(req.Traces().SpanCount()))

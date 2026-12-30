@@ -20,6 +20,12 @@ type row map[string]any
 
 func start(t *testing.T, args ...string) (string, func()) {
 	t.Helper()
+	path, stop, _ := startProcess(t, args...)
+	return path, stop
+}
+
+func startProcess(t *testing.T, args ...string) (string, func(), func()) {
+	t.Helper()
 	bin := os.Getenv("PACKETD_BIN")
 	if bin == "" {
 		t.Skip("set PACKETD_BIN or use make test-replay / test-e2e")
@@ -37,15 +43,25 @@ func start(t *testing.T, args ...string) (string, func()) {
 	cmd.Stderr = out
 	require.NoError(t, cmd.Start())
 	require.NoError(t, out.Close())
-	stop := sync.OnceFunc(func() {
-		defer cancel()
-		_ = cmd.Process.Signal(os.Interrupt)
-		timer := time.AfterFunc(5*time.Second, cancel)
-		defer timer.Stop()
-		if err := cmd.Wait(); err != nil {
-			t.Errorf("packetd: %v", err)
-		}
-	})
+	var done sync.Once
+	stop := func() {
+		done.Do(func() {
+			defer cancel()
+			_ = cmd.Process.Signal(os.Interrupt)
+			timer := time.AfterFunc(5*time.Second, cancel)
+			defer timer.Stop()
+			if err := cmd.Wait(); err != nil {
+				t.Errorf("packetd: %v", err)
+			}
+		})
+	}
+	kill := func() {
+		done.Do(func() {
+			defer cancel()
+			require.NoError(t, cmd.Process.Kill())
+			require.Error(t, cmd.Wait())
+		})
+	}
 	t.Cleanup(func() {
 		stop()
 		if t.Failed() {
@@ -53,7 +69,7 @@ func start(t *testing.T, args ...string) (string, func()) {
 			t.Logf("%s", data)
 		}
 	})
-	return path, stop
+	return path, stop, kill
 }
 
 func records(path string) ([]row, error) {

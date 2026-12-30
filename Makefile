@@ -58,7 +58,7 @@ FUZZ_TIME ?= 15s
 STRESS_TIME ?= 10s
 BENCH_COUNT ?= 10
 BENCH_TIME ?= 200ms
-.PHONY: test-race test-fuzz test-stability test-replay test-e2e test-observability test-pressure benchmark benchmark-compare verify verify-docs verify-config
+.PHONY: test-race test-fuzz test-stability test-replay test-e2e test-observability test-pressure test-collector benchmark benchmark-compare benchmark-observability test-rules verify verify-docs verify-config
 
 test-race:
 	$(GO) test -race -count=1 ./...
@@ -82,11 +82,22 @@ test-observability: test-e2e
 test-pressure: build
 	PACKETD_BIN="$(CURDIR)/packetd" PACKETD_PRESSURE=1 $(GO) test -count=1 -v -run '^TestTracePressure$$' ./tests/integration
 
+test-collector: build
+	PACKETD_BIN="$(CURDIR)/packetd" PACKETD_COLLECTOR=1 $(GO) test -count=1 -v -timeout=8m -run '^TestCollector' ./tests/integration
+
 benchmark:
 	GOMAXPROCS=1 GOGC=100 $(GO) test -pgo=off -run '^$$' -bench '^Benchmark(Decode|RoundTrip)' -benchmem -count=$(BENCH_COUNT) -benchtime=$(BENCH_TIME) ./tests/quality
 
 benchmark-compare:
 	BENCH_COUNT="$(BENCH_COUNT)" BENCH_TIME="$(BENCH_TIME)" bash tests/benchmark.sh
+
+benchmark-observability:
+	GOMAXPROCS=1 GOGC=100 $(GO) test -pgo=off -run '^$$' -bench '^Benchmark(GRPCMetrics|TracePipeline)$$' -benchmem -count=$(BENCH_COUNT) -benchtime=$(BENCH_TIME) ./processor/roundtripstometrics ./exporter
+
+test-rules:
+	promtool check rules examples/observability/prometheus/grpc-rules.yaml
+	promtool test rules examples/observability/prometheus/grpc-rules-test.yaml
+	python3 tests/dashboard.py
 
 verify-config:
 	$(GO) test -run TestExamples ./tests/quality

@@ -25,6 +25,8 @@ jobs:
       - run: go mod tidy -diff && go mod verify
       - run: make verify-docs
       - run: make test-ci
+      - run: bash tests/install-ci-tool.sh promtool
+      - run: make test-rules
       - run: go test -count=1 -buildmode=pie -parallel=4 -coverprofile=coverage.out ./...
       - name: Coverage summary
         run: |

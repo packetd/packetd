@@ -14,6 +14,9 @@ Ubuntu 安装 `libpcap-dev`，macOS 使用 Command Line Tools 的 SDK。
 | `make test-race` | 全部 Go 包的竞态测试。外部抓包进程另行运行 |
 | `make test-replay` | 构建 CLI、生成临时 Ethernet PCAP、执行 watch、对照 JSON |
 | `make test-e2e` 或 `make test-observability` | 启动 agent、回环收发、核对 JSON、指标和 Protobuf Span |
+| `make test-rules` | 用 promtool 校验 gRPC 记录规则、迁移场景和告警，并检查 Grafana 面板引用 |
+| `make test-collector` | 需要 Docker Compose 与回环抓包权限，验证持久化、过载、强制退出与存储错误 |
+| `make benchmark-observability` | 统计 gRPC 标签转换、聚合、抓取和 Trace 入队到批量消费的开销 |
 | `make test-pressure` | 回环产生 HTTP、Redis、DNS 流量，分别关闭、正常发送、阻塞或丢弃 Trace，核对本地记录、接收和丢弃计数 |
 | `make test-fuzz FUZZ_TIME=30s` | HTTP、HTTP/2、HTTP/2 分片、DNS，每个目标各执行指定时长 |
 | `make test-stability STRESS_TIME=1m` | 反复创建、解码及释放，检查 GC 后堆、协程数及 Linux FD 数 |
@@ -83,6 +86,14 @@ DNS 每个连接保留至多 64 个候选查询，在一分钟的采集时间内
 [回退检查](../tests/benchcheck/main.go) 要求两侧场景和样本数一致。任一场景的 B/op 或 allocs/op 中位数增加超过 10% 会失败。
 至少测量 5 轮时，如果 ns/op 中位数增加超过 30%，且至少 80% 的配对轮次都超过这一幅度，检查也会失败。较小差异和吞吐量看 benchstat 报告。
 这些基准覆盖协议解码和配对，不包含网卡抓包或外部导出。
+
+### 可观测性基准
+
+`Benchmark` 单独运行 [gRPC 指标](../processor/roundtripstometrics/grpc_benchmark_test.go)和 [Trace 导出](../exporter/trace_benchmark_test.go)基准，下载 `observability-benchmark` 查看原始数据。后者使用内存接收端，真实网络影响看 `Robustness` 的 `TestTracePressure` 日志。比较正常、阻塞和丢弃模式时同时核对接收量、Span 丢弃和内核丢包，不能把主动丢弃带来的时间差计作解析加速。
+
+gRPC 样本有 64 个服务，每个服务分别收到 HTTP/RPC 状态 200/0、200/7、503/14。每组观测一个计数器和三个直方图，按实际组合检查序列数量、重复调用不增加序列、计数不丢失及 Remote Write 序列数量。堆内存差值受进程噪声影响，只作参考。新基准先报告时间和分配，原有协议性能门槛保持不变。
+
+`Integration` 通过 [Compose 示例](../examples/otel-collector/README.md) 在隔离的随机回环端口上验证 Collector。`collector-recovery` 中记录入队、恢复和重复数量，失败时输出容器日志。CI 使用 promtool 3.17.0 运行 [规则样本](../examples/observability/prometheus/grpc-rules-test.yaml)。
 
 ## 新增协议或复现回归
 

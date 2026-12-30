@@ -115,10 +115,12 @@ func (h *vmHistogram) visitNonZeroBuckets(f func(vmrange string, count uint64)) 
 
 func (h *vmHistogram) marshalTo(name string, w io.Writer) {
 	countTotal := uint64(0)
+	lbs := bucketLabels(h.lbs, "vmrange")
 	h.visitNonZeroBuckets(func(vmrange string, count uint64) {
+		lbs[len(h.lbs)].Value = vmrange
 		WritePrometheus(w, ConstMetric{
 			Name:   name + "_bucket",
-			Labels: append(h.lbs, labels.Label{Name: "vmrange", Value: vmrange}),
+			Labels: lbs,
 			Value:  float64(count),
 		})
 		countTotal += count
@@ -217,11 +219,13 @@ func (h *VmHistogram) PrompbSeriess() []prompb.TimeSeries {
 	var seriess []prompb.TimeSeries
 	for _, inst := range h.histograms {
 		var countTotal int
+		lbs := bucketLabels(inst.lbs, "vmrange")
 		inst.visitNonZeroBuckets(func(vmrange string, count uint64) {
+			lbs[len(inst.lbs)].Value = vmrange
 			tss := ToPrompbTimeSeries(
 				ConstMetric{
 					Name:   h.name + "_bucket",
-					Labels: append(inst.lbs, labels.Label{Name: "vmrange", Value: vmrange}),
+					Labels: lbs,
 					Value:  float64(count),
 				})
 			seriess = append(seriess, tss...)

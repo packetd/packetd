@@ -49,3 +49,31 @@ jobs:
           name: benchmark
           path: dist/benchmark/*.txt
           if-no-files-found: warn
+
+  observability:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - name: Check cardinality and measure conversion, storage, scraping and trace export
+        shell: bash
+        run: |
+          mkdir -p dist/observability
+          go test -count=1 -run '^TestGRPCSeriesBudget$' -v ./processor/roundtripstometrics | tee dist/observability/series.txt
+          make benchmark-observability | tee dist/observability/bench.txt
+          go install golang.org/x/perf/cmd/benchstat@v0.0.0-20250515181355-8f5f3abfb71a
+          benchstat dist/observability/bench.txt | tee dist/observability/summary.txt
+          {
+            echo '~~~'
+            cat dist/observability/{series,summary}.txt
+            echo '~~~'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: observability-benchmark
+          path: dist/observability/
+          if-no-files-found: error

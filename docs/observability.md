@@ -108,12 +108,19 @@ processor:
     config:
       grpc:
         statusCodeMode: http
-        requireLabels: ["response.status_code", "response.grpc_status_code", "response.http_status_code"]
+        requireLabels: ["request.service", "response.status_code", "response.grpc_status_code", "response.http_status_code"]
 ```
 
 同一次请求只计数一次。上述拒绝示例输出 `status_code="200",grpc_status_code="7",http_status_code="200"`。两个显式标签不受模式影响。切换模式不会改变 HTTP 指标、RoundTrip 或 Span。
 
 滚动升级期间按实例区分新旧告警。新告警使用 `sum(rate(grpc_requests_total{grpc_status_code=~"[1-9]|1[0-6]"}[5m]))` 统计每秒失败的 RPC，正则会排除缺少该标签的旧实例。旧实例仍按 HTTP 规则监控传输错误。所有实例都上报显式标签，且验证成功和失败调用后，再切回 `grpc` 或移除 `response.status_code`。新增或移除标签会产生新的时间序列，需要为速率查询预留采样窗口。
+
+#### 迁移告警和仪表盘
+
+1. Prometheus 从 `/protocol/metrics` 抓取协议指标。将 [grpc-rules.yaml](../examples/observability/prometheus/grpc-rules.yaml) 加入 `rule_files`，按上面的配置提供 `service` 和显式状态码。在仓库根目录运行 `make test-rules`。
+2. 导入 [Grafana 面板](../examples/observability/grafana/packetd-grpc.json)，选择 Prometheus 数据源和 job。总流量和覆盖率按 job 聚合，其他图按 job、service 聚合。老版本缺少显式状态时继续沿用原有的 HTTP 告警。
+3. 查看显式状态覆盖率。新实例每秒 90 个成功、10 个拒绝，另有旧实例每秒 100 个调用时，覆盖率为 50%，有显式状态的非 OK 比例为 10%。全成功显示 0%，零流量没有比率。HTTP 错误和 RPC 错误可能来自同一请求，不能直接相加。
+4. 示例在每秒至少 1 次请求时才告警。非 OK 比例高于 5% 持续 10 分钟，或显式状态覆盖率低于 99% 持续 30 分钟，分别产生告警。非 OK 包含调用方错误，请按服务目标调整阈值和状态集合。回滚前恢复原告警及 `http` 模式。
 
 ### HTTP
 
@@ -200,7 +207,7 @@ Traces 遵守 OpenTelemetry 定义规范，其 SpanID/TraceID 为随机值。每
 - HTTP 200 和合法的 Protobuf 回执表示接收成功。空 Protobuf 消息也有效，响应正文解压后最多 4 MiB。请让网关保留回执，避免重定向或改写为 202、204 或 HTML 页面。
 - 若回执包含 `partial_success.rejected_spans`，仅扣除明确拒收的条数。拒收数为零且带有错误消息时，记为全部接收并记录一次警告。两种情况都不会重发该批次。日志中不输出接收端的原始消息。
 - `maxRetries` 默认 `0`，可设为 `1` 至 `5`。仅在未收到响应的连接故障或 HTTP 429、502、503、504 时额外尝试。等待时间从 100 ms 开始逐次翻倍并加随机抖动，同时遵守 `Retry-After` 的秒数或 HTTP 日期。所有尝试和等待共用单批 `timeout`，默认为 15 秒。
-- 停机时所有在途请求和待发送批次共用一次 `timeout`，到期取消发送和等待。进程使用内存队列，超时或异常退出可能丢失数据，响应丢失时重试也可能产生重复。需要跨重启缓冲时，可让本机 [OpenTelemetry Collector 使用持久化发送队列](https://opentelemetry.io/docs/collector/resiliency/)。该队列只覆盖已交给 Collector 的数据。
+- 停机时所有在途请求和待发送批次共用一次 `timeout`，到期取消发送和等待。进程使用内存队列，超时或异常退出可能丢失数据，响应丢失时重试也可能产生重复。需要跨重启缓冲时，可让本机 [OpenTelemetry Collector 使用持久化发送队列](https://opentelemetry.io/docs/collector/resiliency/)。该队列只覆盖已交给 Collector 的数据。[本机 Compose 示例](../examples/otel-collector/README.md)可复现后端中断和重启。
 
 ### OTLP 队列与背压
 

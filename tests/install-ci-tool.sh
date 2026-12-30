@@ -7,6 +7,11 @@ case "$1" in
     sha=c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6
     member=trivy
     ;;
+  promtool)
+    url=https://github.com/prometheus/prometheus/releases/download/v3.17.0/prometheus-3.17.0.linux-amd64.tar.gz
+    sha=9a73a05033c76ccec9dba2285eabdd897d347186908fa79417356f915fdb9427
+    member=prometheus-3.17.0.linux-amd64/promtool
+    ;;
   *) exit 2 ;;
 esac
 tmp=$(mktemp -d)

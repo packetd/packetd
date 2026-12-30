@@ -95,8 +95,8 @@ func runLive(t *testing.T, migrate bool) {
 	retries := 0
 	if migrate {
 		grpcConfig = `statusCodeMode: http
-        requireLabels: ["response.status_code", "response.grpc_status_code", "response.http_status_code"]`
-		wantLabels["grpc"] = `grpc_status_code="7",http_status_code="200",status_code="200"`
+        requireLabels: ["request.service", "response.status_code", "response.grpc_status_code", "response.http_status_code"]`
+		wantLabels["grpc"] = `grpc_status_code="7",http_status_code="200",service="demo.Health.Check",status_code="200"`
 		retries = 2
 	}
 	var attempts atomic.Int32
