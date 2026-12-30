@@ -27,7 +27,10 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup
       - run: make test-replay
-      - run: ./packetd version && ./packetd --help
+      - run: |
+          ./packetd version | grep -F "$GITHUB_SHA"
+          test "$(go version -m ./packetd | head -1 | awk '{print $2}')" = "go$(cat .github/go-version)"
+          ./packetd --help
   docker:
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -36,6 +39,7 @@ jobs:
         with:
           persist-credentials: false
       - run: |
-          docker build --build-arg COMMIT="$GITHUB_SHA" -t packetd:ci .
+          make image IMAGE=packetd:ci
+          test "$(docker image inspect packetd:ci --format '{{.Os}}/{{.Architecture}}')" = linux/amd64
           docker run --rm packetd:ci version | grep -F "$GITHUB_SHA"
           docker run --rm packetd:ci watch --help | grep -F -- '--pcap-file'

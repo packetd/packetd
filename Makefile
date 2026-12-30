@@ -4,6 +4,7 @@ PKG = github.com/packetd/packetd
 
 COMMIT ?= $(shell git rev-parse HEAD)
 VERSION := $(shell cat VERSION)
+IMAGE ?= packetd/packetd:$(VERSION)
 
 .PHONY: help
 help:
@@ -13,6 +14,7 @@ help:
 	@echo " test: Run unit tests"
 	@echo " build: Build Go package"
 	@echo " install-tools: Install dev tools"
+	@echo " image: Build a Docker image with the current Git revision"
 	@echo " push-images: Push Docker images"
 
 .PHONY: lint
@@ -45,10 +47,12 @@ build:
 	-X $(PKG)/common.buildHash=$(COMMIT)" \
 	-o packetd .
 
-.PHONY: push-images
-push-images:
-	docker build -t packetd/packetd:$(VERSION) .
-	docker push packetd/packetd:$(VERSION)
+.PHONY: image push-images
+image:
+	docker build --build-arg COMMIT="$(COMMIT)" -t "$(IMAGE)" .
+
+push-images: image
+	docker push "$(IMAGE)"
 
 FUZZ_TIME ?= 15s
 STRESS_TIME ?= 10s
