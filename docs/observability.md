@@ -202,7 +202,7 @@ Traces 遵守 OpenTelemetry 定义规范，其 SpanID/TraceID 为随机值。每
 - `maxRetries` 默认 `0`，可设为 `1` 至 `5`。仅在未收到响应的连接故障或 HTTP 429、502、503、504 时额外尝试。等待时间从 100 ms 开始逐次翻倍并加随机抖动，同时遵守 `Retry-After` 的秒数或 HTTP 日期。所有尝试和等待共用单批 `timeout`，默认为 15 秒。
 - 停机时所有在途请求和待发送批次共用一次 `timeout`，到期取消发送和等待。进程使用内存队列，超时或异常退出可能丢失数据，响应丢失时重试也可能产生重复。需要跨重启缓冲时，可让本机 [OpenTelemetry Collector 使用持久化发送队列](https://opentelemetry.io/docs/collector/resiliency/)。该队列只覆盖已交给 Collector 的数据。
 
-使用进程端点 `/metrics` 查看以下计数器。协议指标仍由 `/protocol/metrics` 提供。
+使用进程端点 `/metrics` 查看以下计数器。三种 Span 结果从进程启动时就以零值提供。协议指标仍由 `/protocol/metrics` 提供。
 
 | 指标 | 计数含义 |
 | --- | --- |

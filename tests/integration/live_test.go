@@ -215,6 +215,18 @@ exporter:
 		b, _ := os.ReadFile(log)
 		return bytes.Contains(b, []byte("sniffer add device")) && scrape("/protocol/metrics") != ""
 	}, 10*time.Second, 100*time.Millisecond)
+	checkExport := func(accepted, rejected, retries int) {
+		t.Helper()
+		require.EventuallyWithT(t, func(c *assert.CollectT) {
+			lines := strings.Split(scrape("/metrics"), "\n")
+			for result, n := range map[string]int{"accepted": accepted, "rejected": rejected, "unconfirmed": 0} {
+				assert.Contains(c, lines, fmt.Sprintf(`packetd_trace_export_spans_total{result="%s"} %d`, result, n))
+			}
+			assert.Contains(c, lines, fmt.Sprintf("packetd_trace_export_retries_total %d", retries))
+			assert.Contains(c, lines, "packetd_trace_export_warnings_total 0")
+		}, 3*time.Second, 100*time.Millisecond)
+	}
+	checkExport(0, 0, 0)
 	for _, send := range sends {
 		send()
 	}
@@ -292,19 +304,11 @@ exporter:
 	}
 	require.Equal(t, len(cases), count)
 	require.Empty(t, byPort)
-	accepted := len(cases)
 	if migrate {
-		accepted--
+		checkExport(len(cases)-1, 1, 1)
+	} else {
+		checkExport(len(cases), 0, 0)
 	}
-	require.EventuallyWithT(t, func(c *assert.CollectT) {
-		process := scrape("/metrics")
-		assert.Contains(c, process, fmt.Sprintf(`packetd_trace_export_spans_total{result="accepted"} %d`+"\n", accepted))
-		if migrate {
-			assert.Contains(c, process, `packetd_trace_export_spans_total{result="rejected"} 1`+"\n")
-			assert.Contains(c, process, "packetd_trace_export_retries_total 1\n")
-		}
-		assert.NotContains(c, process, `packetd_trace_export_spans_total{result="unconfirmed"}`)
-	}, 3*time.Second, 100*time.Millisecond)
 	stop()
 	assertCalls(t, log, cases)
 	require.Empty(t, payloads, "unexpected additional OTLP batches at shutdown")
