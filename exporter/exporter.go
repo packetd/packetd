@@ -94,6 +94,7 @@ func (e *Exporter) Start() {
 
 func (e *Exporter) Close() {
 	e.cancel()
+	e.tracesStorage.Close()
 
 	if e.conf.Metrics.Enabled {
 		e.metricsSinker.Close()

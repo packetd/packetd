@@ -77,7 +77,10 @@ func (s *Storage) sendOut(data []ptrace.Span) {
 		span := spans.AppendEmpty()
 		data[i].CopyTo(span)
 	}
-	s.out <- traces
+	select {
+	case s.out <- traces:
+	case <-s.ctx.Done():
+	}
 }
 
 func (s *Storage) pack() {

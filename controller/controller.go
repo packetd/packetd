@@ -15,9 +15,10 @@ package controller
 
 import (
 	"context"
-	"io"
+	"net/http"
 	"os"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/pkg/errors"
@@ -30,8 +31,8 @@ import (
 	"github.com/packetd/packetd/internal/labels"
 	"github.com/packetd/packetd/internal/metricstorage"
 	"github.com/packetd/packetd/internal/pubsub"
+	"github.com/packetd/packetd/internal/rescue"
 	"github.com/packetd/packetd/internal/sigs"
-	"github.com/packetd/packetd/internal/wait"
 	"github.com/packetd/packetd/logger"
 	"github.com/packetd/packetd/pipeline"
 	"github.com/packetd/packetd/protocol"
@@ -53,8 +54,10 @@ type Controller struct {
 	pps            *portPools
 	metricsStorage *metricstorage.Storage
 
-	rtCh  chan socket.RoundTrip
-	rtBus *pubsub.PubSub
+	stop    sync.Once
+	workers sync.WaitGroup
+	rtCh    chan socket.RoundTrip
+	rtBus   *pubsub.PubSub
 }
 
 func setupLogger(conf *confengine.Config) error {
@@ -80,7 +83,7 @@ func setupLogger(conf *confengine.Config) error {
 	return nil
 }
 
-func New(conf *confengine.Config, configPath string) (*Controller, error) {
+func New(conf *confengine.Config, configPath string) (_ *Controller, err error) {
 	var cfg Config
 	if err := conf.UnpackChild("controller", &cfg); err != nil {
 		return nil, err
@@ -95,12 +98,26 @@ func New(conf *confengine.Config, configPath string) (*Controller, error) {
 		return nil, err
 	}
 
-	metricsStorage, err := metricstorage.New(conf)
+	// 初始化失败时还没有可供调用方 Stop 的 Controller。
+	var metricsStorage *metricstorage.Storage
+	var exp *exporter.Exporter
+	defer func() {
+		if err != nil {
+			snif.Close()
+			if exp != nil {
+				exp.Close()
+			}
+			if metricsStorage != nil {
+				metricsStorage.Close()
+			}
+		}
+	}()
+	metricsStorage, err = metricstorage.New(conf)
 	if err != nil {
 		return nil, err
 	}
 
-	exp, err := exporter.New(conf, metricsStorage)
+	exp, err = exporter.New(conf, metricsStorage)
 	if err != nil {
 		return nil, err
 	}
@@ -138,25 +155,32 @@ func New(conf *confengine.Config, configPath string) (*Controller, error) {
 	}, nil
 }
 
+func (c *Controller) startWorker(run func()) {
+	c.workers.Add(1)
+	go func() {
+		defer c.workers.Done()
+		run()
+	}()
+}
+
 func (c *Controller) Start() error {
 	c.setupServer()
 
-	for i := 0; i < common.Concurrency(); i++ {
-		go wait.Until(c.ctx, c.consumeRoundTrip)
+	for range common.Concurrency() {
+		c.startWorker(c.consumeRoundTrips)
 	}
-	go c.removeExpiredConn()
+	c.startWorker(c.removeExpiredConn)
 
 	if c.svr != nil {
-		go func() {
-			err := c.svr.ListenAndServe()
-			if !errors.Is(err, io.EOF) {
+		c.startWorker(func() {
+			if err := c.svr.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 				logger.Errorf("failed to start server: %v", err)
 			}
-		}()
+		})
 	}
 
 	if c.cfg.AutoReload && c.configPath != "" {
-		go c.autoReload()
+		c.startWorker(c.autoReload)
 	}
 
 	c.exp.Start()
@@ -205,9 +229,21 @@ func (c *Controller) Reload(conf *confengine.Config) error {
 }
 
 func (c *Controller) Stop() {
-	c.snif.Close()
-	c.exp.Close()
-	c.cancel()
+	c.stop.Do(func() {
+		// 抓包回调全部退出后再关闭队列，等待已接收的记录写完。
+		c.snif.Close()
+		close(c.rtCh)
+		c.cancel()
+		if c.svr != nil {
+			if err := c.svr.Close(); err != nil {
+				logger.Errorf("failed to close server: %v", err)
+			}
+		}
+		c.workers.Wait()
+		c.pps.Close()
+		c.exp.Close()
+		c.metricsStorage.Close()
+	})
 }
 
 func (c *Controller) autoReload() {
@@ -316,22 +352,21 @@ func (c *Controller) updateRemoveExpired(stats map[socket.L4Proto]int) {
 	}
 }
 
-func (c *Controller) consumeRoundTrip() {
-	for {
-		select {
-		case rt := <-c.rtCh:
-			handledRoundtrips.Inc()
-			record := common.NewRecord(common.RecordRoundTrips, rt)
-			c.publish(record)
-			c.exp.Export(record)
-			c.pl.Range(record, func(dst *common.Record) {
-				c.exp.Export(dst)
-			})
-
-		case <-c.ctx.Done():
-			return
-		}
+func (c *Controller) consumeRoundTrips() {
+	for rt := range c.rtCh {
+		c.consumeRoundTrip(rt)
 	}
+}
+
+func (c *Controller) consumeRoundTrip(rt socket.RoundTrip) {
+	defer rescue.HandleCrash()
+	handledRoundtrips.Inc()
+	record := common.NewRecord(common.RecordRoundTrips, rt)
+	c.publish(record)
+	c.exp.Export(record)
+	c.pl.Range(record, func(dst *common.Record) {
+		c.exp.Export(dst)
+	})
 }
 
 func (c *Controller) publish(record *common.Record) {

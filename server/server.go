@@ -75,6 +75,11 @@ func (s *Server) ListenAndServe() error {
 	return s.server.Serve(l)
 }
 
+// Close 停止监听并关闭现有的 HTTP 连接。
+func (s *Server) Close() error {
+	return s.server.Close()
+}
+
 func (s *Server) RegisterGetRoute(path string, f http.HandlerFunc) {
 	s.router.Methods(http.MethodGet).Path(path).HandlerFunc(f)
 }
