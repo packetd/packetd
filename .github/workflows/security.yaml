@@ -26,28 +26,17 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup
       - run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.7 -shellcheck=""
-      - name: Compare reachable Go advisories with the base revision
+      - name: Compare reachable Go advisories with the base revision or saved inventory
         env:
-          BASE: ${{ github.event.pull_request.base.sha || 'origin/master' }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
         shell: bash
         run: |
           go install golang.org/x/vuln/cmd/govulncheck@v1.1.4
-          git worktree add --detach "$RUNNER_TEMP/base" "$(git merge-base HEAD "$BASE")"
-          scan() {
-            govulncheck -format=json ./... > "$1.json"
-            jq -r 'select(.finding.trace[0].function != null) | .finding.osv' "$1.json" | LC_ALL=C sort -u > "$1.ids"
-          }
-          (cd "$RUNNER_TEMP/base" && scan "$GITHUB_WORKSPACE/base")
-          scan head
-          echo "### Reachable advisories (including pre-existing)" >> "$GITHUB_STEP_SUMMARY"
-          cat head.ids >> "$GITHUB_STEP_SUMMARY"
-          LC_ALL=C comm -13 base.ids head.ids | tee new.ids
-          test ! -s new.ids
+          bash tests/advisories.sh dist/advisories
       - if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: vulnerability-report
-          path: |
-            base.json
-            head.json
-            new.ids
+          path: dist/advisories/
+          if-no-files-found: warn

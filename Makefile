@@ -91,7 +91,12 @@ verify-config:
 verify-docs: verify-config
 	python3 tests/links.py
 
-verify: test verify-docs test-replay
+.PHONY: test-ci
+test-ci:
+	bash tests/ci-base-test.sh
+	bash tests/advisories-test.sh
+
+verify: test test-ci verify-docs test-replay
 	$(GO) mod tidy -diff
 	$(GO) mod verify
 	git diff --check

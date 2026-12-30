@@ -5,19 +5,12 @@ cd "$(git rev-parse --show-toplevel)"
 count=${BENCH_COUNT:-10}
 duration=${BENCH_TIME:-200ms}
 out=${BENCH_OUT:-dist/benchmark}
-ref=${BENCH_BASE:-origin/master}
 if [[ ! "$count" =~ ^[1-9][0-9]*$ ]]; then
   echo 'BENCH_COUNT must be a positive integer' >&2
   exit 1
 fi
-if [[ -n "${PUSH_BEFORE:-}" ]] && git merge-base --is-ancestor "$PUSH_BEFORE" HEAD 2>/dev/null; then
-  ref=$PUSH_BEFORE
-fi
-base=$(git merge-base HEAD "$ref")
+base=$(bash tests/ci-base.sh benchmark)
 head=$(git rev-parse HEAD)
-if [[ "$head" == "$base" ]]; then
-  base=$(git rev-parse HEAD^)
-fi
 
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT

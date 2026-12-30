@@ -24,6 +24,7 @@ jobs:
       - uses: ./.github/actions/setup
       - run: go mod tidy -diff && go mod verify
       - run: make verify-docs
+      - run: make test-ci
       - run: go test -count=1 -buildmode=pie -parallel=4 -coverprofile=coverage.out ./...
       - name: Coverage summary
         run: |
@@ -54,8 +55,11 @@ jobs:
       - run: go vet ./...
       - name: Check new findings
         env:
-          BASE: ${{ github.event.pull_request.base.sha || 'origin/master' }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
         run: |
+          base=$(bash tests/ci-base.sh)
+          echo "Comparing $base with $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
           go install github.com/golangci/golangci-lint/cmd/golangci-lint@v1.64.8
-          golangci-lint run --timeout=6m --new-from-rev="$(git merge-base "$BASE" HEAD)" ./...
-          git diff --check "$BASE"...HEAD
+          golangci-lint run --timeout=6m --new-from-rev="$base" ./...
+          git diff --check "$base" HEAD

@@ -27,10 +27,10 @@ jobs:
       - uses: ./.github/actions/setup
       - name: Compare both revisions on this runner using the same harness
         env:
-          BENCH_BASE: ${{ github.event.pull_request.base.sha || 'origin/master' }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
           PUSH_BEFORE: ${{ github.event.before }}
         run: make benchmark-compare
-      - name: Report measurements and allocation budget
+      - name: Report measurements and regression budgets
         if: always()
         shell: bash
         run: |
