@@ -159,7 +159,12 @@ type HeaderFieldDecoder struct {
 //
 // 初始化是向 *Hpack Pool 申请了实例 需在销毁时调用 Release 释放资源
 func NewHeaderFieldDecoder(trailerKeys ...string) *HeaderFieldDecoder {
-	hfd := &HeaderFieldDecoder{
+	hfd := makeHeaderFieldDecoder(trailerKeys)
+	return &hfd
+}
+
+func makeHeaderFieldDecoder(trailerKeys []string) HeaderFieldDecoder {
+	hfd := HeaderFieldDecoder{
 		trailerKeys: trailerKeys,
 		decoder:     fasthttp2.AcquireHPACK(),
 	}

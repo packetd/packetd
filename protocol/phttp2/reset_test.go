@@ -14,6 +14,7 @@
 package phttp2
 
 import (
+	"strconv"
 	"testing"
 	"time"
 
@@ -41,8 +42,33 @@ func TestReusedStreamDoesNotRetainMetadata(t *testing.T) {
 	require.Equal(t, "POST", second.Method)
 	require.Equal(t, len(q3)+headerLength, second.Size)
 	require.Empty(t, d.streams)
-	require.NotNil(t, d.spare)
-	require.Zero(t, *d.spare)
+}
+
+func TestStreamReuseAcrossConnections(t *testing.T) {
+	for n := range 8 {
+		t.Run(strconv.Itoa(n), func(t *testing.T) {
+			t.Parallel()
+			var requests []*Request
+			for i := range 50 {
+				d := NewDecoder(socket.Tuple{DstPort: 8080}, 8080, nil).(*decoder)
+				value := strconv.Itoa(n*100 + i)
+				block := buildHeadersFramePayload(false, 0, map[string]string{
+					":method": "GET", ":path": "/", "x-id": value,
+				})
+				head := buildFrame(1, frameHeaders, flagEndHeaders, block)
+				end := buildFrame(1, frameData, flagEndStream, nil)
+				got, err := d.Decode(zerocopy.NewBuffer(append(head, end...)), startTime)
+				d.Free()
+				require.NoError(t, err)
+				require.Len(t, got, 1)
+				requests = append(requests, got[0].Obj.(*Request))
+			}
+			for i, req := range requests {
+				require.Equal(t, strconv.Itoa(n*100+i), req.Header.Get("X-Id"))
+				require.Equal(t, "GET", req.Method)
+			}
+		})
+	}
 }
 
 func TestCrossDirectionResetKeepsHPACKContinuations(t *testing.T) {

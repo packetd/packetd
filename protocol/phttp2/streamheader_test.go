@@ -28,6 +28,10 @@ func TestStreamHeaderMatchesPublicFields(t *testing.T) {
 		{Name: ":authority", Value: "example.test"},
 		{Name: ":path", Value: "/v1/check"},
 		{Name: "content-type", Value: "application/grpc"},
+		{Name: "content-length", Value: "12"},
+		{Name: "accept-encoding", Value: "gzip"},
+		{Name: "user-agent", Value: "test-client"},
+		{Name: "te", Value: "trailers"},
 		{Name: "x-client", Value: "a"},
 		{Name: "x-client", Value: "second"},
 		{Name: "x-bin", Value: "\x00\x01\x7f\xff"},
@@ -37,7 +41,8 @@ func TestStreamHeaderMatchesPublicFields(t *testing.T) {
 	standard, direct := NewHeaderFieldDecoder(), NewHeaderFieldDecoder()
 	defer standard.Release()
 	defer direct.Release()
-	for _, group := range [][]hpack.HeaderField{fields, fields, {{Name: ":status", Value: "204"}, {Name: "x-client", Value: "second"}}} {
+	response := []hpack.HeaderField{{Name: ":status", Value: "204"}, {Name: "server", Value: "demo"}, {Name: "x-client", Value: "second"}}
+	for _, group := range [][]hpack.HeaderField{fields, fields, response} {
 		buf.Reset()
 		for _, field := range group {
 			require.NoError(t, enc.WriteField(field))

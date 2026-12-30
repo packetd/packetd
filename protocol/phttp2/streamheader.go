@@ -45,6 +45,27 @@ func (h *streamHeader) final() bool {
 	return h.Method != "" || (h.Status != "" && h.Status[0] != '1')
 }
 
+// HTTP/2 transmits lowercase names. Reuse the canonical spellings of
+// common fields to avoid two string allocations per header.
+func canonicalFieldName(name []byte) string {
+	switch string(name) {
+	case "content-type":
+		return "Content-Type"
+	case "content-length":
+		return "Content-Length"
+	case "accept-encoding":
+		return "Accept-Encoding"
+	case "user-agent":
+		return "User-Agent"
+	case "server":
+		return "Server"
+	case "te":
+		return "Te"
+	default:
+		return http.CanonicalHeaderKey(string(name))
+	}
+}
+
 func (hfd *HeaderFieldDecoder) decodeStream(b []byte) (streamHeader, bool) {
 	h := streamHeader{fields: make(http.Header)}
 	seen := make(map[string]struct{})
@@ -62,12 +83,12 @@ func (hfd *HeaderFieldDecoder) decodeStream(b []byte) (streamHeader, bool) {
 		case headerStatus:
 			h.Status = v
 		default:
-			name := f.Key()
-			h.fields.Set(name, v)
+			name := f.KeyBytes()
+			h.fields[canonicalFieldName(name)] = []string{v}
 			// 自定义 trailers 仍按原始字段名匹配，不受规范化影响。
 			if h.Method == "" && h.Status == "" {
 				for _, key := range hfd.trailerKeys {
-					if name == key {
+					if string(name) == key {
 						seen[key] = struct{}{}
 					}
 				}

@@ -14,6 +14,7 @@
 package phttp2
 
 import (
+	"sync"
 	"time"
 
 	"github.com/packetd/packetd/common"
@@ -25,6 +26,8 @@ import (
 
 const OptTrailerKeys = "trailerKeys"
 
+var streamPool = sync.Pool{New: func() any { return new(stream) }}
+
 // decoder 管理同一 TCP 方向的帧边界、HPACK 动态表和多路复用的流。
 type decoder struct {
 	st         socket.TupleRaw
@@ -32,9 +35,8 @@ type decoder struct {
 
 	frames      frameReader
 	pending     headerBlock
-	hfd         *HeaderFieldDecoder
+	hfd         HeaderFieldDecoder
 	streams     map[uint32]*stream
-	spare       *stream
 	first, last uint32
 	matcher     *streamMatcher
 }
@@ -44,13 +46,13 @@ func NewDecoder(st socket.Tuple, serverPort socket.Port, opts common.Options) pr
 	return &decoder{
 		st:         st.ToRaw(),
 		serverPort: serverPort,
-		hfd:        NewHeaderFieldDecoder(trailerKeys...),
+		hfd:        makeHeaderFieldDecoder(trailerKeys),
 		streams:    make(map[uint32]*stream),
 	}
 }
 
 func (d *decoder) Free() {
-	if d.hfd != nil {
+	if d.hfd.decoder != nil {
 		d.hfd.Release()
 	}
 	*d = decoder{}
@@ -202,12 +204,7 @@ func (d *decoder) newStream(id uint32, idle bool) *stream {
 	if len(d.streams) >= MaxConcurrentStreams {
 		d.removeStream(d.first)
 	}
-	s := d.spare
-	if s == nil {
-		s = &stream{}
-	} else {
-		d.spare = nil
-	}
+	s := streamPool.Get().(*stream)
 	d.streams[id] = s
 	if idle && d.first != 0 {
 		d.streams[d.first].prev = id
@@ -246,11 +243,9 @@ func (d *decoder) removeStream(id uint32) {
 	if s := d.streams[id]; s != nil {
 		d.unlinkStream(s)
 		delete(d.streams, id)
-		// Reuse one cleared stream per direction. Do not retain its headers
-		// or the high-water mark of a multiplexed connection.
-		if d.spare == nil {
-			*s = stream{}
-			d.spare = s
-		}
+		// Archived objects own their header maps. Release all references
+		// before reusing the stream on a different connection.
+		*s = stream{}
+		streamPool.Put(s)
 	}
 }
