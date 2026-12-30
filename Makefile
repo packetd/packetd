@@ -52,14 +52,15 @@ push-images:
 
 FUZZ_TIME ?= 15s
 STRESS_TIME ?= 10s
-BENCH_COUNT ?= 5
-.PHONY: test-race test-fuzz test-stability test-replay test-e2e test-observability benchmark verify verify-docs verify-config
+BENCH_COUNT ?= 10
+BENCH_TIME ?= 200ms
+.PHONY: test-race test-fuzz test-stability test-replay test-e2e test-observability benchmark benchmark-compare verify verify-docs verify-config
 
 test-race:
 	$(GO) test -race -count=1 ./...
 
 test-fuzz:
-	@set -e; for target in HTTP HTTP2 DNS; do \
+	@set -e; for target in HTTP HTTP2 HTTP2Fragments DNS; do \
 		$(GO) test ./tests/quality -run '^$$' -fuzz "^Fuzz$$target$$" -fuzztime=$(FUZZ_TIME) -parallel=2; \
 	done
 
@@ -75,7 +76,10 @@ test-e2e: build
 test-observability: test-e2e
 
 benchmark:
-	$(GO) test -run '^$$' -bench BenchmarkDecode -benchmem -count=$(BENCH_COUNT) ./tests/quality
+	GOMAXPROCS=1 GOGC=100 $(GO) test -pgo=off -run '^$$' -bench '^Benchmark(Decode|RoundTrip)' -benchmem -count=$(BENCH_COUNT) -benchtime=$(BENCH_TIME) ./tests/quality
+
+benchmark-compare:
+	BENCH_COUNT="$(BENCH_COUNT)" BENCH_TIME="$(BENCH_TIME)" bash tests/benchmark.sh
 
 verify-config:
 	$(GO) test -run TestExamples ./tests/quality
