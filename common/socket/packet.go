@@ -74,6 +74,7 @@ type TCPSegment struct {
 	Tuple   Tuple
 	Time    time.Time
 	SYN     bool
+	RST     bool
 	FIN     bool
 	Seq     uint32
 	Payload []byte

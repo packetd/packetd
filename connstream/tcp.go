@@ -14,7 +14,6 @@
 package connstream
 
 import (
-	"math"
 	"sync/atomic"
 
 	"github.com/packetd/packetd/common/socket"
@@ -45,8 +44,9 @@ import (
 */
 
 type tcpStream struct {
-	st      socket.Tuple    // 使用 st 作为 Stream 的唯一标识
-	lastAck uint64          // 虚拟的数据流最后一次 ack 序号
+	st      socket.Tuple // 使用 st 作为 Stream 的唯一标识
+	seen    bool
+	lastAck uint32          // 虚拟的数据流最后一次 ack 序号
 	zb      zerocopy.Buffer // chunk 分批写入
 	closed  atomic.Bool     // 链接是否结束态标识
 	stats   Stats
@@ -89,55 +89,40 @@ func (s *tcpStream) Write(pkt socket.L4Packet, decodeFunc DecodeFunc) error {
 	}
 	s.stats.ReceivedPackets++
 
-	// FIN Flag 标志链接已经终止
+	if seg.RST {
+		s.closed.Store(true)
+		return ErrClosed
+	}
 	if seg.FIN {
-		// stream 仅需要被正确关闭一次 此状态不可逆
-		// 收到 FIN Flag 标识着本次请求的发送端已经没有任何东西可以发送
-		// 因此将 reader 设置为 io.EOF
-		if s.closed.Swap(true) {
-			s.zb.Close()
-		}
-		// 如果是收到来自对端的 FIN 信号后 仅代表对端已经 `无数据可以发送`
-		// 但此时本端可能还没有把剩余的数据全部读完 所以处理进程还是需要继续
-	}
-
-	// 无数据内容不处理
-	if len(seg.Payload) == 0 {
-		return nil
-	}
-
-	seq := uint64(seg.Seq)
-	n := seq + uint64(len(seg.Payload))
-	s.stats.ReceivedBytes += uint64(len(seg.Payload))
-
-	// seq 已经超过了 uint32 上限 将会重头计数
-	if n >= uint64(math.MaxUint32) {
-		s.lastAck = 0
-		n = n - math.MaxUint32
+		// FIN 之前仍可携带本方向的最后一段数据。
+		s.closed.Store(true)
 	}
 
 	payload := seg.Payload
-
-	// 收到了更早之前的数据包 不做处理
-	// 可能是因为重传 或者是数据包阻塞在了某个网络节点上
-	if s.lastAck >= n {
-		s.stats.SkippedPackets++
+	if len(payload) == 0 {
 		return nil
 	}
-
-	switch {
-	case s.lastAck > seq:
-		// 数据收了一半 此时仅需写入后半部分即可
-		delta := s.lastAck - seq
-		payload = payload[delta:]
-
-	case s.lastAck < seq:
+	s.stats.ReceivedBytes += uint64(len(payload))
+	seq := seg.Seq
+	if seg.SYN {
+		// TCP Fast Open 的 SYN 自身先占用一个序号。
+		seq++
 	}
-
+	// 在 32 位序号空间作差。相邻序号的有符号距离可跨过 0，
+	// 首段的任意初始序号不能和未初始化的 lastAck 作比较。
+	end := seq + uint32(len(payload))
+	if overlap := int32(s.lastAck - seq); s.seen && overlap > 0 {
+		if int(overlap) >= len(payload) {
+			s.stats.SkippedPackets++
+			return nil
+		}
+		payload = payload[overlap:]
+	}
 	s.zb.Write(payload)
 	if decodeFunc != nil {
 		decodeFunc(s.zb)
 	}
-	s.lastAck = n // 更新 lastAck 代表字节流`已经`收到的最后一个序号
+	s.lastAck = end
+	s.seen = true
 	return nil
 }

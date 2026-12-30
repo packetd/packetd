@@ -133,62 +133,89 @@ func NewConnPool(l4Proto socket.L4Proto, createConn CreateConnFunc, ttl *socket.
 
 // Delete 删除一个链接实例
 func (cp *connPool) Delete(st socket.Tuple) {
+	cp.delete(st, nil, time.Time{})
+}
+
+// DeleteForPacket 按关闭报文时间冻结四元组。迟到的清理不能删除已复用的新连接。
+func DeleteForPacket(pool ConnPool, conn Conn, pkt socket.L4Packet) {
+	if cp, ok := pool.(*connPool); ok {
+		cp.delete(pkt.SocketTuple(), conn, pkt.ArrivedTime())
+		return
+	}
+	pool.Delete(pkt.SocketTuple())
+}
+
+func (cp *connPool) delete(st socket.Tuple, expected Conn, at time.Time) {
 	cp.mut.Lock()
 	defer cp.mut.Unlock()
 
 	conn := cp.getConnLocked(st)
-	if conn == nil {
+	if conn == nil || expected != nil && conn != expected {
 		return
 	}
 
+	cp.releaseLocked(st, conn)
+	if cp.frozen != nil {
+		cp.frozen.SetAt(st, at)
+	}
+}
+
+func (cp *connPool) releaseLocked(st socket.Tuple, conn Conn) {
 	// 只保存首次看到的方向，从任一方向都可以关闭连接。
 	conn.Free()
 	delete(cp.conns, st)
 	delete(cp.conns, st.Mirror())
-
-	if cp.frozen != nil {
-		cp.frozen.Set(st)
-	}
 }
 
 // ConnForPacket 根据报文查找或创建连接。
 func ConnForPacket(pool ConnPool, pkt socket.L4Packet, serverPort socket.Port) Conn {
-	// 新的握手允许复用刚关闭的四元组，旧连接的尾包仍受冻结期限制。
-	if tcp, ok := pkt.(*socket.TCPSegment); ok && tcp.SYN {
+	if tcp, ok := pkt.(*socket.TCPSegment); ok {
 		if cp, ok := pool.(*connPool); ok {
-			return cp.getOrCreate(tcp.Tuple, serverPort, true)
+			return cp.getOrCreate(tcp.Tuple, serverPort, tcp)
 		}
 	}
 	return pool.GetOrCreate(pkt.SocketTuple(), serverPort)
 }
 
-// GetOrCreate 获取或者创建一个链接实例
+// GetOrCreate 获取或者创建一个新链接
 func (cp *connPool) GetOrCreate(st socket.Tuple, serverPort socket.Port) Conn {
-	return cp.getOrCreate(st, serverPort, false)
+	return cp.getOrCreate(st, serverPort, nil)
 }
 
-func (cp *connPool) getOrCreate(st socket.Tuple, serverPort socket.Port, handshake bool) Conn {
-	cp.mut.RLock()
-	conn := cp.getConnLocked(st)
-	cp.mut.RUnlock()
-	if conn != nil {
-		return conn
+func (cp *connPool) getOrCreate(st socket.Tuple, serverPort socket.Port, tcp *socket.TCPSegment) Conn {
+	handshake := tcp != nil && tcp.SYN
+	if !handshake {
+		cp.mut.RLock()
+		conn := cp.getConnLocked(st)
+		cp.mut.RUnlock()
+		// 不为孤立的 ACK、FIN 或 RST 新建连接。
+		if conn != nil || tcp != nil && len(tcp.Payload) == 0 {
+			return conn
+		}
 	}
-
 	cp.mut.Lock()
 	defer cp.mut.Unlock()
 
 	if conn := cp.getConnLocked(st); conn != nil {
-		return conn
+		if !handshake || !conn.IsClosed() {
+			return conn
+		}
+		// 新 SYN 可能先于旧连接的统计与清理到达。
+		cp.releaseLocked(st, conn)
 	}
-
 	if cp.conns == nil {
 		return nil
 	}
-	if !handshake && cp.frozen != nil && (cp.frozen.Has(st) || cp.frozen.Has(st.Mirror())) {
-		return nil
+	if cp.frozen != nil && !handshake {
+		var at time.Time
+		if tcp != nil {
+			at = tcp.Time
+		}
+		if cp.frozen.HasAt(st, at) || cp.frozen.HasAt(st.Mirror(), at) {
+			return nil
+		}
 	}
-	conn = cp.createConn(st, serverPort)
+	conn := cp.createConn(st, serverPort)
 	cp.conns[st] = conn
 	return conn
 }

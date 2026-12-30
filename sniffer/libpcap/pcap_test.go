@@ -106,3 +106,13 @@ func TestCloseImmediatelyAfterRegistration(t *testing.T) {
 	require.Empty(t, s.Stats())
 	s.Close()
 }
+
+func TestOfflineCapturePreservesTimestamp(t *testing.T) {
+	s, err := New(offlineConfig(t))
+	require.NoError(t, err)
+	defer s.Close()
+	var at time.Time
+	s.SetOnL4Packet(func(pkt socket.L4Packet) { at = pkt.ArrivedTime() })
+	s.(*pcapSniffer).wg.Wait()
+	require.Equal(t, time.Unix(1700000000, 0), at)
+}

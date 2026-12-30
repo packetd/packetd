@@ -84,11 +84,11 @@ func (ps *pcapSniffer) readPCAP(name string, r *pcapReader) {
 	defer logger.Infof("pcap handle (%s) closed", name)
 	for ps.ctx.Err() == nil {
 		r.mu.Lock()
-		data, _, err := r.handle.ReadPacketData()
+		data, info, err := r.handle.ReadPacketData()
 		r.mu.Unlock()
 		switch err {
 		case nil:
-			ps.parsePacket(data, time.Now())
+			ps.parsePacket(data, info.Timestamp)
 		case pcap.NextErrorTimeoutExpired:
 			continue
 		case io.EOF:

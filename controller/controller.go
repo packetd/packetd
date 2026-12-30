@@ -204,7 +204,7 @@ func (c *Controller) Start() error {
 			for _, stat := range conn.Stats() {
 				c.updatePoolStats(stat)
 			}
-			pool.Delete(pkt.SocketTuple())
+			protocol.DeleteForPacket(pool, conn, pkt)
 			return
 		}
 		logger.Debugf("failed to handle %s packet: %v", pkt.SocketTuple(), err)

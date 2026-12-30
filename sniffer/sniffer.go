@@ -134,7 +134,7 @@ func parsePacket(ts time.Time, lyrs ...gopacket.Layer) socket.L4Packet {
 
 	// TCP 字段
 	var seq uint32
-	var synFlag, finFlag bool
+	var synFlag, finFlag, rstFlag bool
 
 	for _, layerType := range lyrs {
 		switch lyr := layerType.(type) {
@@ -152,7 +152,7 @@ func parsePacket(ts time.Time, lyrs ...gopacket.Layer) socket.L4Packet {
 			dstPort = socket.Port(lyr.DstPort)
 			payload = lyr.Payload
 			seq = lyr.Seq
-			synFlag, finFlag = lyr.SYN, lyr.FIN
+			synFlag, finFlag, rstFlag = lyr.SYN, lyr.FIN, lyr.RST
 
 		case *layers.UDP:
 			protocol = socket.L4ProtoUDP
@@ -168,6 +168,7 @@ func parsePacket(ts time.Time, lyrs ...gopacket.Layer) socket.L4Packet {
 			Time:    ts,
 			Seq:     seq,
 			SYN:     synFlag,
+			RST:     rstFlag,
 			FIN:     finFlag,
 			Payload: payload,
 			Tuple: socket.Tuple{
