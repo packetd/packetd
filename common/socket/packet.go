@@ -40,6 +40,12 @@ type RoundTrip interface {
 	Validate() bool
 }
 
+// ValidRoundTripTime accepts equal capture timestamps, which are common on
+// coarse clocks and when several messages arrive in a single packet.
+func ValidRoundTripTime(start, end time.Time) bool {
+	return !start.IsZero() && !end.Before(start)
+}
+
 func JSONMarshalRoundTrip(rt RoundTrip) ([]byte, error) {
 	type R struct {
 		Proto    L7Proto

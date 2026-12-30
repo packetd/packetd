@@ -109,5 +109,5 @@ func (rt RoundTrip) Duration() time.Duration {
 }
 
 func (rt RoundTrip) Validate() bool {
-	return rt.response.Time.After(rt.request.Time)
+	return socket.ValidRoundTripTime(rt.request.Time, rt.response.Time)
 }

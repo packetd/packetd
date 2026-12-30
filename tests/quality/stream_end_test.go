@@ -51,3 +51,22 @@ func TestEarlyResponseBeforeRequestEnd(t *testing.T) {
 		})
 	}
 }
+
+func TestCoarseCaptureTimestamps(t *testing.T) {
+	for _, delta := range []time.Duration{0, -time.Microsecond, time.Microsecond} {
+		t.Run(delta.String(), func(t *testing.T) {
+			s := newExchangeBench(t, false)
+			q, _ := encodeHeaders(t, "Literal", false, false)
+			r, _ := encodeHeaders(t, "Literal", true, false)
+			s.server.Time = s.client.Time.Add(delta)
+			s.send(t, &s.client, makeBatch(t, q, false, false, 128), 1)
+			s.send(t, &s.server, makeBatch(t, r, true, false, 128), 1)
+			if delta < 0 {
+				require.Empty(t, s.out)
+				return
+			}
+			require.Len(t, s.out, 1)
+			require.Equal(t, delta, (<-s.out).Duration())
+		})
+	}
+}
