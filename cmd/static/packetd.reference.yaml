@@ -198,10 +198,14 @@ processor:
 #        - "request.question" # question
 
       grpc:
+        # 仅影响 response.status_code 标签。旧告警依赖 HTTP 200 时可设为 http
+        statusCodeMode: grpc
         requireLabels:
           # commonLabels...
 #        - "request.service" # service
 #        - "response.status_code" # status_code
+#        - "response.grpc_status_code" # grpc_status_code
+#        - "response.http_status_code" # http_status_code
 
       http:
         requireLabels:

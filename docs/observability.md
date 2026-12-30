@@ -93,10 +93,27 @@ Metrics:
 - grpc_request_body_bytes
 - grpc_response_body_bytes
 
-Labels: `service` `status_code`
+Labels: `service` `status_code` `grpc_status_code` `http_status_code`
 
-`Response.Status` 保留 HTTP 状态。`Response.GRPCStatusCode`、`status_code` 标签和 `rpc.grpc.status_code` 使用 gRPC 状态。
+`Response.Status` 保留 HTTP 状态。`Response.GRPCStatusCode` 和 `rpc.grpc.status_code` 使用 gRPC 状态。
 例如 HTTP 200 配合 `grpc-status=7` 表示权限被拒绝，Span 标记为错误。缺少状态时按 [gRPC 的 HTTP 映射规则](https://github.com/grpc/grpc/blob/master/doc/http-grpc-status-mapping.md) 处理，HTTP 200 对应 UNKNOWN（2）。
+
+#### 迁移 gRPC 状态告警
+
+只有在 `roundtripstometrics` 的 `grpc.requireLabels` 中指定的标签才会输出。默认 `statusCodeMode: grpc` 让 `response.status_code` 使用 gRPC 状态，成功值为 `0`。旧版的成功 HTTP 响应通常为 `200`，它也可能携带 RPC 错误。依赖旧值的告警可先使用以下配置。
+
+```yaml
+processor:
+  - name: roundtripstometrics
+    config:
+      grpc:
+        statusCodeMode: http
+        requireLabels: ["response.status_code", "response.grpc_status_code", "response.http_status_code"]
+```
+
+同一次请求只计数一次。上述拒绝示例输出 `status_code="200",grpc_status_code="7",http_status_code="200"`。两个显式标签不受模式影响。切换模式不会改变 HTTP 指标、RoundTrip 或 Span。
+
+滚动升级期间按实例区分新旧告警。新告警使用 `sum(rate(grpc_requests_total{grpc_status_code=~"[1-9]|1[0-6]"}[5m]))` 统计每秒失败的 RPC，正则会排除缺少该标签的旧实例。旧实例仍按 HTTP 规则监控传输错误。所有实例都上报显式标签，且验证成功和失败调用后，再切回 `grpc` 或移除 `response.status_code`。新增或移除标签会产生新的时间序列，需要为速率查询预留采样窗口。
 
 ### HTTP
 
