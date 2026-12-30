@@ -15,7 +15,6 @@ package exporter
 
 import (
 	"context"
-	"errors"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -33,12 +32,15 @@ type Exporter struct {
 	cancel context.CancelFunc
 	conf   Config
 
-	workers         sync.WaitGroup
-	shutdown        sync.Once
-	traceDrain      sync.Once
-	traceStop       sync.Once
-	traceTimer      *time.Timer
-	unexportedSpans atomic.Int64
+	workers      sync.WaitGroup
+	shutdown     sync.Once
+	traceDrain   sync.Once
+	traceStop    sync.Once
+	traceTimer   *time.Timer
+	pendingSpans atomic.Int64
+	// Only the export worker updates these counters until Close joins it.
+	rejectedSpans    int64
+	unconfirmedSpans int64
 
 	metricsStorage *metricstorage.Storage
 	tracesStorage  *tracestroage.Storage
@@ -128,7 +130,7 @@ func (e *Exporter) Export(record *common.Record) {
 		if !ok {
 			return
 		}
-		e.unexportedSpans.Add(1)
+		e.pendingSpans.Add(1)
 		e.tracesStorage.Push(data.Data)
 
 	case common.RecordRoundTrips:
@@ -168,13 +170,7 @@ func (e *Exporter) loopExportMetrics() {
 func (e *Exporter) loopExportTraces() {
 	defer e.workers.Done()
 	for traces := range e.tracesStorage.Pop() {
-		if err := e.tracesSinker.Sink(traces); err != nil {
-			if !errors.Is(err, context.Canceled) {
-				logger.Errorf("sink traces failed: %v", err)
-			}
-			continue
-		}
-		e.unexportedSpans.Add(-int64(traces.SpanCount()))
+		e.recordTraceResult(int64(traces.SpanCount()), e.tracesSinker.Sink(traces))
 	}
 }
 
@@ -214,8 +210,12 @@ func (e *Exporter) Close() {
 		if e.tracesStorage != nil {
 			e.traceTimer.Stop()
 			e.stopTraces()
-			if n := e.unexportedSpans.Load(); n > 0 {
-				logger.Warnf("trace spans not exported: %d", n)
+			// The drain deadline may have cancelled the packer or blocked producers.
+			if n := e.pendingSpans.Load(); n > 0 {
+				e.recordTraceResult(n, context.Canceled)
+			}
+			if e.rejectedSpans != 0 || e.unconfirmedSpans != 0 {
+				logger.Warnf("trace export summary: rejected=%d unconfirmed=%d", e.rejectedSpans, e.unconfirmedSpans)
 			}
 		}
 	})

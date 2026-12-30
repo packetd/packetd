@@ -48,6 +48,8 @@ func New(conf exporter.Config) (exporter.Sinker, error) {
 
 	cli := &http.Client{
 		Timeout: cfg.Timeout,
+		// A redirect is not an OTLP receipt. Never forward the batch or custom headers.
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		Transport: &http.Transport{
 			MaxIdleConnsPerHost: 10,
 		},
@@ -96,14 +98,18 @@ func (s *Sinker) Sink(data any) error {
 		return err
 	}
 
-	_, readErr := io.Copy(io.Discard, rsp.Body)
+	// The transport transparently decompresses gzip before this limit is applied.
+	body, readErr := io.ReadAll(io.LimitReader(rsp.Body, maxResponseBytes+1))
 	if err := errors.Join(readErr, rsp.Body.Close()); err != nil {
 		return err
 	}
-	if rsp.StatusCode < http.StatusOK || rsp.StatusCode >= http.StatusMultipleChoices {
+	if len(body) > maxResponseBytes {
+		return fmt.Errorf("OTLP response exceeds %d bytes", maxResponseBytes)
+	}
+	if rsp.StatusCode != http.StatusOK {
 		return fmt.Errorf("OTLP export returned HTTP %d", rsp.StatusCode)
 	}
-	return nil
+	return checkReceipt(rsp.Header.Get("Content-Type"), body, int64(traces.SpanCount()))
 }
 
 func (s *Sinker) Close() {
