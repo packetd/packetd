@@ -3,6 +3,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"errors"
 	"flag"
 	"fmt"
@@ -90,17 +91,15 @@ func run(count int, paths []string) error {
 	if count < 1 || len(paths) != 2 {
 		return errors.New("usage: benchcheck -count N before.txt after.txt")
 	}
-	before, err := os.Open(paths[0])
+	before, err := os.ReadFile(paths[0])
 	if err != nil {
 		return err
 	}
-	defer before.Close()
-	after, err := os.Open(paths[1])
+	after, err := os.ReadFile(paths[1])
 	if err != nil {
 		return err
 	}
-	defer after.Close()
-	return check(before, after, count)
+	return check(bytes.NewReader(before), bytes.NewReader(after), count)
 }
 
 func main() {

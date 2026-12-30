@@ -51,6 +51,7 @@ func TestFragmentedUnaryRPC(t *testing.T) {
 	defer pool.Clean()
 	st := socket.Tuple{SrcPort: 50101, DstPort: 8080}
 	conn := pool.GetOrCreate(st, 8080)
+	require.NotNil(t, conn)
 	ch := make(chan socket.RoundTrip, 2)
 	start := time.Unix(1700000000, 0)
 	at := start

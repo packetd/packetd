@@ -30,7 +30,7 @@ const (
 func buildFrame(streamID int, frameType, flags uint8, payload []byte) []byte {
 	length := len(payload)
 
-	b := make([]byte, 9)
+	b := make([]byte, headerLength+length)
 	b[0] = byte(length >> 16)
 	b[1] = byte(length >> 8)
 	b[2] = byte(length)
@@ -41,7 +41,7 @@ func buildFrame(streamID int, frameType, flags uint8, payload []byte) []byte {
 	b[7] = byte(streamID >> 8)
 	b[8] = byte(streamID)
 
-	b = append(b, payload...)
+	copy(b[headerLength:], payload)
 	return b
 }
 

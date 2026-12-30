@@ -26,9 +26,13 @@ func newExchangeBench(tb testing.TB, grpc bool) *exchangeBench {
 	}
 	pool := newPool(common.NewOptions())
 	tb.Cleanup(pool.Clean)
+	conn := pool.GetOrCreate(benchTuple, 8080)
+	if conn == nil {
+		tb.Fatal("benchmark connection unavailable")
+	}
 	t0 := time.Unix(1700000000, 0)
 	return &exchangeBench{
-		conn:   pool.GetOrCreate(benchTuple, 8080),
+		conn:   conn,
 		client: socket.TCPSegment{Tuple: benchTuple, Seq: 1001, Time: t0},
 		server: socket.TCPSegment{Tuple: benchTuple.Mirror(), Seq: 2001, Time: t0.Add(time.Millisecond)},
 		out:    make(chan socket.RoundTrip, phttp2.MaxConcurrentStreams+1),

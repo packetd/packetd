@@ -78,6 +78,7 @@ func TestBackpressureAllowsConnectionCleanup(t *testing.T) {
 	defer pool.Clean()
 	st := socket.Tuple{SrcPort: 51000, DstPort: 8080}
 	conn := pool.GetOrCreate(st, 8080)
+	require.NotNil(t, conn)
 	t0 := time.Unix(1700000000, 0)
 	// Two headers-only requests followed by two responses in one TCP segment.
 	req := []byte{0, 0, 2, 1, 5, 0, 0, 0, 1, 0x82, 0x84, 0, 0, 2, 1, 5, 0, 0, 0, 3, 0x82, 0x84}

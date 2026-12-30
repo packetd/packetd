@@ -82,7 +82,7 @@ func makeBatch(tb testing.TB, block []byte, response, grpc bool, size int) wireB
 		body = make([]byte, 5)
 	}
 	record()
-	if err := f.WriteData(1, !(grpc && response), body); err != nil {
+	if err := f.WriteData(1, !grpc || !response, body); err != nil {
 		tb.Fatal(err)
 	}
 	if grpc && response {
