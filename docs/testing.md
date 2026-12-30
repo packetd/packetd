@@ -17,7 +17,8 @@ Ubuntu 安装 `libpcap-dev`，macOS 使用 Command Line Tools 的 SDK。
 | `make test-rules` | 用 promtool 校验 gRPC 记录规则、迁移场景和告警，并检查 Grafana 面板引用 |
 | `make test-collector` | 需要 Docker Compose 与回环抓包权限，验证持久化、过载、强制退出与存储错误 |
 | `make benchmark-observability` | 统计 gRPC 标签转换、聚合、抓取和 Trace 入队到批量消费的开销 |
-| `make test-pressure` | 回环产生 HTTP、Redis、DNS 流量，分别关闭、正常发送、阻塞或丢弃 Trace，核对本地记录、接收和丢弃计数 |
+| `make test-pressure PRESSURE_ROUNDS=10` | 回环验证 HTTP、Redis 和 DNS 的 Trace 采样与过载，交替测试本地输出和 OTLP 同时停读及恢复 |
+| `make benchmark-output` | 比较各个输出组合、Span 构造、复制和 100 条一批的 OTLP 编码 |
 | `make test-fuzz FUZZ_TIME=30s` | HTTP、HTTP/2、HTTP/2 分片、DNS，每个目标各执行指定时长 |
 | `make test-stability STRESS_TIME=1m` | 反复创建、解码及释放，检查 GC 后堆、协程数及 Linux FD 数 |
 | `make benchmark BENCH_COUNT=6` | 当前工作区的冷启动、连接复用、HPACK 和多流配对基准 |
@@ -88,6 +89,18 @@ DNS 每个连接保留至多 64 个候选查询，在一分钟的采集时间内
 这些基准覆盖协议解码和配对，不包含网卡抓包或外部导出。
 
 ### 可观测性基准
+
+### 抓包和导出隔离
+
+`make test-pressure PRESSURE_ROUNDS=10` 需要回环抓包权限。`TestTracePressure` 分别检查关闭 Trace、采样率为零、正常发送、默认队列阻塞、小队列阻塞和过载丢弃。每种模式各发送 HTTP、Redis、DNS 32 笔，校验本地记录和 Span 去向。
+
+`TestOutputPressure` 每轮交替调整场景顺序，比较两个出口关闭、两个出口正常、仅 JSON 停读、JSON 和 OTLP 同时停读。使用同一 UDP 连接发送 2048 笔不同 ID 的 DNS 请求。标准输出接入可暂停读取的系统管道，测试接收端可独立暂停 OTLP 回执。先确认所有请求均计入协议指标，再恢复输出。额外发送 1 笔恢复探测，核对 JSON 行数、唯一 ID、OTLP 实收数、各出口丢弃数、队列排空和内核丢包。健康场景等待可用空间，停读出口显式选择 `drop_newest`。
+
+- `calls_per_second` 从首笔请求开始发送计到协议指标可见，包含发生器、回环、抓包和指标抓取开销。`sender_p99_us` 为发送端请求和应答的往返 P99。
+- `visible_p99_ms` 按每 16 笔为一组，测量从开始发送这组请求到看到累计协议计数到达对应阈值的时间。每 2 ms 轮询，包含内核抓包缓冲和 HTTP 读取，多个消费者可能乱序完成。该值不表示单条解码延迟。
+- 输出计数含恢复探测，耗时不含恢复探测。丢弃保护的是未阻塞的出口，需和实际交付量一起看。`Robustness` 将 10 轮原始值和中位数汇总存入 `export-pressure`。仅对计数、隔离、恢复及覆盖范围做强制检查，耗时先观察。`Integration` 另建带竞态检测的进程重跑回放和停读测试，竞态检测期间的时间不做性能比较。
+
+`make benchmark-output` 使用解码完成的 HTTP 请求响应，分别测量关闭输出、慢订阅、文件、两者同时开启、异步文件、异步文件加订阅、Trace 关闭与队列满的成本。文件基准包含结束排空。另测 Span 转换、复制和每批 100 条的 protobuf 编码。下载 `observability-benchmark` 中的 `output.txt` 和 `output-summary.txt` 查看结果。
 
 `Benchmark` 单独运行 [gRPC 指标](../processor/roundtripstometrics/grpc_benchmark_test.go)和 [Trace 导出](../exporter/trace_benchmark_test.go)基准，下载 `observability-benchmark` 查看原始数据。后者使用内存接收端，真实网络影响看 `Robustness` 的 `TestTracePressure` 日志。比较正常、阻塞和丢弃模式时同时核对接收量、Span 丢弃和内核丢包，不能把主动丢弃带来的时间差计作解析加速。
 

@@ -81,30 +81,7 @@ exporter:
 	require.NoError(t, os.WriteFile(path, []byte(cfg), 0600))
 	log, stop, kill := startProcess(t, "agent", "--config", path)
 	client := http.Client{Timeout: time.Second}
-	metrics := func() map[string]float64 {
-		r, err := client.Get("http://" + server + "/metrics")
-		if err != nil {
-			return nil
-		}
-		defer func() { _ = r.Body.Close() }()
-		b, err := io.ReadAll(r.Body)
-		if err != nil || r.StatusCode != http.StatusOK {
-			return nil
-		}
-		m := map[string]float64{}
-		for line := range strings.SplitSeq(string(b), "\n") {
-			if strings.HasPrefix(line, "#") {
-				continue
-			}
-			// Interface names such as "pcap.device: lo0" contain spaces inside quotes.
-			if sep := strings.LastIndexByte(line, ' '); sep > 0 {
-				if v, err := strconv.ParseFloat(line[sep+1:], 64); err == nil {
-					m[line[:sep]] = v
-				}
-			}
-		}
-		return m
-	}
+	metrics := func() map[string]float64 { return readMetrics(&client, "http://"+server+"/metrics") }
 	require.Eventually(t, func() bool {
 		b, _ := os.ReadFile(log)
 		return bytes.Contains(b, []byte("sniffer add device")) && len(metrics()) > 0
@@ -116,6 +93,33 @@ exporter:
 	}}
 }
 
+func readMetrics(client *http.Client, url string) map[string]float64 {
+	r, err := client.Get(url)
+	if err != nil {
+		return nil
+	}
+	defer func() { _ = r.Body.Close() }()
+	b, err := io.ReadAll(r.Body)
+	if err != nil || r.StatusCode != http.StatusOK {
+		return nil
+	}
+	m := map[string]float64{}
+	for line := range strings.SplitSeq(string(b), "\n") {
+		if strings.HasPrefix(line, "#") {
+			continue
+		}
+		// Interface names such as "pcap.device: lo0" contain spaces inside quotes.
+		if sep := strings.LastIndexByte(line, ' '); sep > 0 {
+			if v, err := strconv.ParseFloat(line[sep+1:], 64); err == nil {
+				m[line[:sep]] = v
+			}
+		}
+	}
+	return m
+}
+
+const sampledOutSpans = "packetd_trace_export_sampled_out_spans_total"
+
 const acceptedSpans = `packetd_trace_export_spans_total{result="accepted"}`
 const droppedSpans = `packetd_trace_export_dropped_spans_total{reason="queue_full"}`
 
@@ -123,13 +127,13 @@ func TestTracePressure(t *testing.T) {
 	if os.Getenv("PACKETD_PRESSURE") != "1" {
 		t.Skip("requires live loopback capture")
 	}
-	for _, mode := range []string{"disabled", "healthy", "block", "block_small", "drop_newest"} {
+	for _, mode := range []string{"disabled", "sampled_out", "healthy", "block", "block_small", "drop_newest"} {
 		t.Run(mode, func(t *testing.T) {
 			const calls = 96
 			var received atomic.Int64
 			gate := make(chan struct{})
 			release := sync.OnceFunc(func() { close(gate) })
-			if mode == "disabled" || mode == "healthy" {
+			if mode == "disabled" || mode == "healthy" || mode == "sampled_out" {
 				release()
 			}
 			sink := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -150,6 +154,9 @@ func TestTracePressure(t *testing.T) {
 			t.Cleanup(sink.Close)
 			defer release()
 			options := ""
+			if mode == "sampled_out" {
+				options = "    sampleRate: 0"
+			}
 			if mode == "block_small" {
 				options = "    queueSize: 2"
 			}
@@ -192,11 +199,19 @@ func TestTracePressure(t *testing.T) {
 			var m map[string]float64
 			require.Eventually(t, func() bool {
 				m = agent.metrics()
-				return m["packetd_handled_roundtrips_total"] == calls && (mode == "disabled" || m[acceptedSpans]+m[droppedSpans] == calls)
+				return m["packetd_handled_roundtrips_total"] == calls && (mode == "disabled" || m[acceptedSpans]+m[droppedSpans]+m[sampledOutSpans] == calls)
 			}, 8*time.Second, 20*time.Millisecond)
 			require.Equal(t, float64(received.Load()), m[acceptedSpans])
 			require.Zero(t, m["packetd_trace_export_queue_size"])
 			require.Equal(t, m[acceptedSpans], m["packetd_trace_export_duration_seconds_count"])
+			require.Contains(t, m, sampledOutSpans)
+			require.Zero(t, m["packetd_trace_export_build_errors_total"])
+			if mode == "sampled_out" {
+				require.Equal(t, float64(calls), m[sampledOutSpans])
+				require.Zero(t, received.Load())
+			} else {
+				require.Zero(t, m[sampledOutSpans])
+			}
 			require.Contains(t, m, droppedSpans)
 			if mode != "drop_newest" {
 				require.Zero(t, m[droppedSpans])
@@ -210,6 +225,7 @@ func TestTracePressure(t *testing.T) {
 				}
 			}
 			require.True(t, reported, "no sniffer drop metric")
+			require.Zero(t, lost, "loopback capture reported a kernel drop")
 			shutdown := time.Now()
 			agent.stop()
 			stop := time.Since(shutdown)
@@ -220,7 +236,7 @@ func TestTracePressure(t *testing.T) {
 				counts[r["Proto"].(string)]++
 			}
 			require.Equal(t, map[string]int{"http": calls / 3, "redis": calls / 3, "dns": calls / 3}, counts)
-			t.Logf("mode=%s calls=%d elapsed_ms=%.2f calls_per_second=%.2f accepted=%.0f dropped=%.0f kernel_drops=%.0f heap=%.0f rss=%.0f stop_ms=%.2f", mode, calls, elapsed.Seconds()*1000, calls/elapsed.Seconds(), m[acceptedSpans], m[droppedSpans], lost, m["go_memstats_heap_alloc_bytes"], m["process_resident_memory_bytes"], stop.Seconds()*1000)
+			t.Logf("mode=%s calls=%d elapsed_ms=%.2f calls_per_second=%.2f accepted=%.0f dropped=%.0f sampled_out=%.0f kernel_drops=%.0f heap=%.0f rss=%.0f stop_ms=%.2f", mode, calls, elapsed.Seconds()*1000, calls/elapsed.Seconds(), m[acceptedSpans], m[droppedSpans], m[sampledOutSpans], lost, m["go_memstats_heap_alloc_bytes"], m["process_resident_memory_bytes"], stop.Seconds()*1000)
 		})
 	}
 }

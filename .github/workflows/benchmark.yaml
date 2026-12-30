@@ -64,11 +64,14 @@ jobs:
           mkdir -p dist/observability
           go test -count=1 -run '^TestGRPCSeriesBudget$' -v ./processor/roundtripstometrics | tee dist/observability/series.txt
           make benchmark-observability | tee dist/observability/bench.txt
+          make benchmark-output | tee dist/observability/output.txt
           go install golang.org/x/perf/cmd/benchstat@v0.0.0-20250515181355-8f5f3abfb71a
           benchstat dist/observability/bench.txt | tee dist/observability/summary.txt
+          benchstat dist/observability/output.txt | tee dist/observability/output-summary.txt
+          test "$(grep -c '^Benchmark' dist/observability/output.txt)" = 110
           {
             echo '~~~'
-            cat dist/observability/{series,summary}.txt
+            cat dist/observability/{series,summary,output-summary}.txt
             echo '~~~'
           } >> "$GITHUB_STEP_SUMMARY"
       - if: always()

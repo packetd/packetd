@@ -56,9 +56,10 @@ push-images: image
 
 FUZZ_TIME ?= 15s
 STRESS_TIME ?= 10s
+PRESSURE_ROUNDS ?= 1
 BENCH_COUNT ?= 10
 BENCH_TIME ?= 200ms
-.PHONY: test-race test-fuzz test-stability test-replay test-e2e test-observability test-pressure test-collector benchmark benchmark-compare benchmark-observability test-rules verify verify-docs verify-config
+.PHONY: test-race test-fuzz test-stability test-replay test-e2e test-observability test-pressure test-collector benchmark benchmark-compare benchmark-observability benchmark-output test-rules verify verify-docs verify-config
 
 test-race:
 	$(GO) test -race -count=1 ./...
@@ -80,7 +81,7 @@ test-e2e: build
 test-observability: test-e2e
 
 test-pressure: build
-	PACKETD_BIN="$(CURDIR)/packetd" PACKETD_PRESSURE=1 $(GO) test -count=1 -v -run '^TestTracePressure$$' ./tests/integration
+	PACKETD_BIN="$(CURDIR)/packetd" PACKETD_PRESSURE=1 PACKETD_PRESSURE_ROUNDS=$(PRESSURE_ROUNDS) $(GO) test -count=1 -v -timeout=10m -run '^Test(Trace|Output)Pressure$$' ./tests/integration
 
 test-collector: build
 	PACKETD_BIN="$(CURDIR)/packetd" PACKETD_COLLECTOR=1 $(GO) test -count=1 -v -timeout=8m -run '^TestCollector' ./tests/integration
@@ -93,6 +94,9 @@ benchmark-compare:
 
 benchmark-observability:
 	GOMAXPROCS=1 GOGC=100 $(GO) test -pgo=off -run '^$$' -bench '^Benchmark(GRPCMetrics|TracePipeline)$$' -benchmem -count=$(BENCH_COUNT) -benchtime=$(BENCH_TIME) ./processor/roundtripstometrics ./exporter
+
+benchmark-output:
+	GOMAXPROCS=1 GOGC=100 $(GO) test -pgo=off -run '^$$' -bench '^Benchmark(RoundTripOutputs|SpanStages)$$' -benchmem -count=$(BENCH_COUNT) -benchtime=$(BENCH_TIME) ./controller
 
 test-rules:
 	promtool check rules examples/observability/prometheus/grpc-rules.yaml

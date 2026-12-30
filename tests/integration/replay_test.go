@@ -26,6 +26,11 @@ func start(t *testing.T, args ...string) (string, func()) {
 
 func startProcess(t *testing.T, args ...string) (string, func(), func()) {
 	t.Helper()
+	return startProcessTo(t, nil, args...)
+}
+
+func startProcessTo(t *testing.T, stdout *os.File, args ...string) (string, func(), func()) {
+	t.Helper()
 	bin := os.Getenv("PACKETD_BIN")
 	if bin == "" {
 		t.Skip("set PACKETD_BIN or use make test-replay / test-e2e")
@@ -40,6 +45,9 @@ func startProcess(t *testing.T, args ...string) (string, func(), func()) {
 	cmd := exec.CommandContext(ctx, bin, args...)
 	cmd.Dir = dir
 	cmd.Stdout = out
+	if stdout != nil {
+		cmd.Stdout = stdout
+	}
 	cmd.Stderr = out
 	require.NoError(t, cmd.Start())
 	require.NoError(t, out.Close())
@@ -135,6 +143,19 @@ func TestReplay(t *testing.T) {
 	for _, c := range cases {
 		args = append(args, "--proto", fmt.Sprintf("%s;%d", c.protocol, c.port))
 	}
+	for _, mode := range []string{"sync", "async"} {
+		t.Run(mode, func(t *testing.T) {
+			opts := args
+			if mode == "async" {
+				opts = append(opts, "--roundtrips.async", "--roundtrips.queue-size=2", "--roundtrips.batch-size=32", "--roundtrips.flush-interval=1m")
+			}
+			checkReplay(t, cases, times, opts)
+		})
+	}
+}
+
+func checkReplay(t *testing.T, cases []exchange, times map[string]interval, args []string) {
+	t.Helper()
 	path, stop := start(t, args...)
 	// Wait for the offline reader to reach EOF, then drain the process before
 	// checking the final file. A late or duplicated row must fail this test.

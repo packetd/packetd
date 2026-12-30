@@ -41,6 +41,14 @@ jobs:
         run: |
           sudo setcap cap_net_raw=ep ./packetd
           PACKETD_BIN="$PWD/packetd" PACKETD_LIVE=1 go test -v -count=1 -run TestLive ./tests/integration
+      - name: Race-test the running agent during export stalls and shutdown
+        env:
+          GORACE: halt_on_error=1 atexit_sleep_ms=0
+        run: |
+          agent="$RUNNER_TEMP/packetd-race"
+          go build -race -o "$agent" .
+          sudo setcap cap_net_raw=ep "$agent"
+          PACKETD_BIN="$agent" PACKETD_PRESSURE=1 go test -race -v -count=1 -timeout=4m -run '^Test(Replay|TracePressure|OutputPressure)$' ./tests/integration
       - name: Check lo and any with only loopback traffic
         run: |
           testbin="$RUNNER_TEMP/pcap.test"
