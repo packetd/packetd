@@ -14,15 +14,10 @@
 package libpcap
 
 import (
-	"context"
 	"fmt"
 	"net"
 	"regexp"
-	"sync"
-	"sync/atomic"
-	"time"
 
-	"github.com/gopacket/gopacket"
 	"github.com/gopacket/gopacket/afpacket"
 	"github.com/gopacket/gopacket/layers"
 	"github.com/gopacket/gopacket/pcap"
@@ -35,82 +30,35 @@ import (
 	"github.com/packetd/packetd/sniffer"
 )
 
-func init() {
-	sniffer.Register(New, Name, "")
-}
-
 type handler struct {
-	name     string
-	loopback bool
-	handle   *afpacket.TPacket
-	pfile    *pcap.Handle
-}
-
-type pcapSniffer struct {
-	ctx        context.Context
-	cancel     context.CancelFunc
-	conf       *sniffer.Config
-	handlers   []*handler
-	wg         sync.WaitGroup
-	start      sync.Once
-	onL4Packet atomic.Pointer[sniffer.OnL4Packet]
-}
-
-func New(conf *sniffer.Config) (sniffer.Sniffer, error) {
-	snif := &pcapSniffer{
-		conf: conf,
-	}
-
-	snif.ctx, snif.cancel = context.WithCancel(context.Background())
-	if err := snif.makeHandlers(); err != nil {
-		return nil, err
-	}
-
-	return snif, nil
-}
-
-func (ps *pcapSniffer) L7Ports() []socket.L7Ports {
-	return ps.conf.Protocols.L7Ports()
-}
-
-func (ps *pcapSniffer) SetOnL4Packet(f sniffer.OnL4Packet) {
-	ps.onL4Packet.Store(&f)
-	// A small capture may reach EOF before the controller has installed its callback.
-	if f != nil {
-		ps.start.Do(func() {
-			for _, h := range ps.handlers {
-				ps.wg.Add(1)
-				go ps.listen(h)
-			}
-		})
-	}
-}
-
-func (ps *pcapSniffer) Name() string {
-	return Name
+	name           string
+	filterLoopback bool
+	handle         *afpacket.TPacket
+	pfile          *pcapReader
 }
 
 func (ps *pcapSniffer) makeHandlers() error {
-	ifaces, err := filterInterfaces(ps.conf.Ifaces)
+	conf := ps.conf.Load()
+	ifaces, err := filterInterfaces(conf.Ifaces)
 	if err != nil {
 		return err
 	}
 
-	bpfFilter, err := ps.conf.Protocols.CompileBPFFilter()
+	bpfFilter, err := conf.Protocols.CompileBPFFilter()
 	if err != nil {
 		return err
 	}
 
-	if len(ps.conf.File) > 0 {
-		tp, err := makeFileHandle(ps.conf.File, bpfFilter)
+	if len(conf.File) > 0 {
+		tp, err := makeFileHandle(conf.File, bpfFilter)
 		if err != nil {
 			return err
 		}
 		ps.handlers = append(ps.handlers, &handler{
-			name:  fmt.Sprintf("pcap.file: %s", ps.conf.File),
-			pfile: tp,
+			name:  fmt.Sprintf("pcap.file: %s", conf.File),
+			pfile: &pcapReader{handle: tp},
 		})
-		logger.Infof("sniffer add pcap file (%s)", ps.conf.File)
+		logger.Infof("sniffer add pcap file (%s)", conf.File)
 		return nil
 	}
 
@@ -121,14 +69,14 @@ func (ps *pcapSniffer) makeHandlers() error {
 			continue
 		}
 
-		if bpfFilter != "" {
-			if err = ps.setBPFFilter(tp, bpfFilter, iface.Flags&net.FlagLoopback != 0); err != nil {
+		h := &handler{handle: tp, name: iface.Name, filterLoopback: iface.Flags&net.FlagLoopback != 0 || iface.Name == deviceAny}
+		if bpfFilter != "" || h.filterLoopback {
+			if err := h.setFilter(bpfFilter); err != nil {
 				tp.Close()
 				return errors.Wrapf(err, "set bpf-filter (%s) failed", bpfFilter)
 			}
 		}
-
-		ps.handlers = append(ps.handlers, &handler{handle: tp, name: iface.Name, loopback: iface.Flags&net.FlagLoopback != 0})
+		ps.handlers = append(ps.handlers, h)
 		logger.Infof("sniffer add device (%s), address=%v", iface.Name, ifaceAddress(iface))
 	}
 
@@ -160,7 +108,7 @@ func verifyBlockNum(n, def int) int {
 }
 
 func (ps *pcapSniffer) getTpacket(device string) (*afpacket.TPacket, error) {
-	blockNumOpt := afpacket.OptNumBlocks(verifyBlockNum(ps.conf.BlockNum, defaultBlockNum))
+	blockNumOpt := afpacket.OptNumBlocks(verifyBlockNum(ps.conf.Load().BlockNum, defaultBlockNum))
 	pollTimeout := afpacket.OptPollTimeout(defaultPollTimeout)
 
 	if device == deviceAny {
@@ -169,73 +117,45 @@ func (ps *pcapSniffer) getTpacket(device string) (*afpacket.TPacket, error) {
 	return afpacket.NewTPacket(afpacket.OptInterface(device), blockNumOpt, pollTimeout)
 }
 
-func (ps *pcapSniffer) setBPFFilter(tp *afpacket.TPacket, filter string, loopback bool) error {
-	pcapBPF, err := pcap.CompileBPFFilter(layers.LinkTypeEthernet, socket.MaxIPV6PacketSize, filter)
+func (h *handler) setFilter(filter string) error {
+	if h.pfile != nil {
+		return h.pfile.setFilter(filter)
+	}
+	code, err := compileFilter(filter, h.filterLoopback)
 	if err != nil {
 		return err
 	}
-	var bpfIns []bpf.RawInstruction
-	// AF_PACKET sees both outgoing and incoming copies on a loopback device.
-	// Keep one copy before UDP decoding, including after filter reload.
-	if loopback {
-		bpfIns, err = bpf.Assemble([]bpf.Instruction{
+	return h.handle.SetBPF(code)
+}
+
+func compileFilter(filter string, filterLoopback bool) ([]bpf.RawInstruction, error) {
+	pcapBPF, err := pcap.CompileBPFFilter(layers.LinkTypeEthernet, socket.MaxIPV6PacketSize, filter)
+	if err != nil {
+		return nil, err
+	}
+	var code []bpf.RawInstruction
+	if filterLoopback {
+		// any 同时包含回环和真实设备，只过滤回环接口上的出站副本。
+		code, err = bpf.Assemble([]bpf.Instruction{
+			bpf.LoadExtension{Num: bpf.ExtLinkLayerType},
+			bpf.JumpIf{Cond: bpf.JumpEqual, Val: unix.ARPHRD_LOOPBACK, SkipFalse: 3},
 			bpf.LoadExtension{Num: bpf.ExtType},
 			bpf.JumpIf{Cond: bpf.JumpEqual, Val: unix.PACKET_OUTGOING, SkipFalse: 1},
 			bpf.RetConstant{Val: 0},
 		})
 		if err != nil {
-			return err
+			return nil, err
 		}
 	}
 	for _, ins := range pcapBPF {
-		bpfIns = append(bpfIns, bpf.RawInstruction{
-			Op: ins.Code,
-			Jt: ins.Jt,
-			Jf: ins.Jf,
-			K:  ins.K,
-		})
+		code = append(code, bpf.RawInstruction{Op: ins.Code, Jt: ins.Jt, Jf: ins.Jf, K: ins.K})
 	}
-	return tp.SetBPF(bpfIns)
-}
-
-func (ps *pcapSniffer) parsePacket(pkt []byte, ts time.Time) {
-	payload, lyr, next, err := sniffer.DecodeIPLayer(pkt, sniffer.IPVPicker(ps.conf.IPVersion))
-	if err != nil || lyr == nil {
-		return
-	}
-
-	switch next {
-	case layers.LayerTypeTCP:
-		var tcpPkt layers.TCP
-		err := tcpPkt.DecodeFromBytes(payload, gopacket.NilDecodeFeedback)
-		if err != nil {
-			return
-		}
-
-		if l4pkt := sniffer.ParseTCPPacket(ts, lyr, &tcpPkt); l4pkt != nil {
-			if f := ps.onL4Packet.Load(); f != nil && *f != nil {
-				(*f)(l4pkt)
-			}
-		}
-
-	case layers.LayerTypeUDP:
-		var udpPkt layers.UDP
-		err := udpPkt.DecodeFromBytes(payload, gopacket.NilDecodeFeedback)
-		if err != nil {
-			return
-		}
-
-		if l4pkt := sniffer.ParseUDPDatagram(ts, lyr, &udpPkt); l4pkt != nil {
-			if f := ps.onL4Packet.Load(); f != nil && *f != nil {
-				(*f)(l4pkt)
-			}
-		}
-	}
+	return code, nil
 }
 
 func (ps *pcapSniffer) listen(ph *handler) {
 	if ph.pfile != nil {
-		ps.listenPcapFile(ph)
+		ps.readPCAP(ph.name, ph.pfile)
 		return
 	}
 
@@ -244,8 +164,6 @@ func (ps *pcapSniffer) listen(ph *handler) {
 
 func (ps *pcapSniffer) listenAfPacket(ph *handler) {
 	defer ps.wg.Done()
-
-	defer ph.handle.Close()
 
 	for {
 		select {
@@ -267,26 +185,12 @@ func (ps *pcapSniffer) listenAfPacket(ph *handler) {
 	}
 }
 
-func (ps *pcapSniffer) listenPcapFile(ph *handler) {
-	defer ps.wg.Done()
-
-	packetSource := gopacket.NewPacketSource(ph.pfile, ph.pfile.LinkType())
-	packetSource.Lazy = true
-	packetSource.NoCopy = true
-
-	for {
-		select {
-		case packet, ok := <-packetSource.Packets():
-			if !ok {
-				logger.Infof("pcap handle (%s) closed", ph.name)
-				return
-			}
-			ps.parsePacket(packet.Data(), time.Now())
-		}
-	}
-}
-
 func (ps *pcapSniffer) Stats() []sniffer.Stats {
+	ps.mu.Lock()
+	defer ps.mu.Unlock()
+	if ps.ctx.Err() != nil {
+		return nil
+	}
 	lst := make([]sniffer.Stats, 0, len(ps.handlers))
 	for _, ph := range ps.handlers {
 		if ph.pfile != nil {
@@ -305,32 +209,13 @@ func (ps *pcapSniffer) Stats() []sniffer.Stats {
 	return lst
 }
 
-func (ps *pcapSniffer) Reload(conf *sniffer.Config) error {
-	bpfFilter, err := conf.Protocols.CompileBPFFilter()
-	if err != nil {
-		return err
-	}
-	for _, h := range ps.handlers {
-		if h.pfile != nil {
-			if err := h.pfile.SetBPFFilter(bpfFilter); err != nil {
-				return err
-			}
-			continue
-		}
-		if err := ps.setBPFFilter(h.handle, bpfFilter, h.loopback); err != nil {
-			return err
-		}
-	}
-	ps.conf = conf
-	return nil
-}
-
-func (ps *pcapSniffer) Close() {
-	ps.cancel()
+func (ps *pcapSniffer) closeHandlers() {
 	ps.wg.Wait()
 	for _, h := range ps.handlers {
 		if h.pfile != nil {
-			h.pfile.Close()
+			h.pfile.handle.Close()
+		} else {
+			h.handle.Close()
 		}
 	}
 }
