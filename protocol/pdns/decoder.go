@@ -211,6 +211,9 @@ type Header struct {
 //
 // 解析的第一步 启动解析器
 func (d *decoder) decodeHeader(b []byte) error {
+	if !validRecordLengths(b) {
+		return errors.New("invalid DNS resource record length")
+	}
 	header, err := d.p.Start(b)
 	if err != nil {
 		return err
