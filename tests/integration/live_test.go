@@ -13,9 +13,11 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/collector/pdata/ptrace"
 	"go.opentelemetry.io/collector/pdata/ptrace/ptraceotlp"
@@ -83,6 +85,25 @@ func TestLive(t *testing.T) {
 	if os.Getenv("PACKETD_LIVE") != "1" {
 		t.Skip("use make test-e2e with loopback capture access")
 	}
+	t.Run("default", func(t *testing.T) { runLive(t, false) })
+	t.Run("migration_and_recovery", func(t *testing.T) { runLive(t, true) })
+}
+
+func runLive(t *testing.T, migrate bool) {
+	grpcConfig := `requireLabels: ["response.status_code"]`
+	wantLabels := map[string]string{"http": `method="GET",status_code="200"`, "grpc": `status_code="7"`}
+	retries := 0
+	if migrate {
+		grpcConfig = `statusCodeMode: http
+        requireLabels: ["response.status_code", "response.grpc_status_code", "response.http_status_code"]`
+		wantLabels["grpc"] = `grpc_status_code="7",http_status_code="200",status_code="200"`
+		retries = 2
+	}
+	var attempts atomic.Int32
+	receipt := ptraceotlp.NewExportResponse()
+	receipt.PartialSuccess().SetRejectedSpans(1)
+	partial, err := receipt.MarshalProto()
+	require.NoError(t, err)
 	payloads := make(chan []byte, 32)
 	receiver := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != "POST" || r.URL.Path != "/v1/traces" || r.Header.Get("Content-Type") != "application/x-protobuf" {
@@ -93,6 +114,18 @@ func TestLive(t *testing.T) {
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
+		}
+		// Reject one span on the first retry. Later batches, if the flush
+		// interval split the traffic, succeed normally.
+		if migrate {
+			switch attempts.Add(1) {
+			case 1:
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			case 2:
+				w.Header().Set("Content-Type", "application/x-protobuf")
+				_, _ = w.Write(partial)
+			}
 		}
 		select {
 		case payloads <- b:
@@ -136,7 +169,7 @@ processor:
       http:
         requireLabels: ["request.method", "response.status_code"]
       grpc:
-        requireLabels: ["response.status_code"]
+        %s
   - name: roundtripstotraces
     config: {}
 pipeline:
@@ -157,16 +190,17 @@ exporter:
     batch: 32
     interval: 1s
     timeout: 5s
+    maxRetries: %d
   roundtrips:
     enabled: true
     console: true
-`, endpoint, iface, rules.String(), receiver.URL)
+`, endpoint, iface, rules.String(), grpcConfig, receiver.URL, retries)
 	path := filepath.Join(t.TempDir(), "agent.yaml")
 	require.NoError(t, os.WriteFile(path, []byte(config), 0600))
 	log, stop := start(t, "agent", "--config", path)
 	client := http.Client{Timeout: time.Second}
-	scrape := func() string {
-		r, err := client.Get("http://" + endpoint + "/protocol/metrics")
+	scrape := func(route string) string {
+		r, err := client.Get("http://" + endpoint + route)
 		if err != nil {
 			return ""
 		}
@@ -179,7 +213,7 @@ exporter:
 	}
 	require.Eventually(t, func() bool {
 		b, _ := os.ReadFile(log)
-		return bytes.Contains(b, []byte("sniffer add device")) && scrape() != ""
+		return bytes.Contains(b, []byte("sniffer add device")) && scrape("/protocol/metrics") != ""
 	}, 10*time.Second, 100*time.Millisecond)
 	for _, send := range sends {
 		send()
@@ -191,7 +225,7 @@ exporter:
 	rows := assertCalls(t, log, cases)
 	var metrics string
 	require.Eventually(t, func() bool {
-		metrics = scrape()
+		metrics = scrape("/protocol/metrics")
 		for _, c := range cases {
 			if !strings.Contains(metrics, c.protocol+"_requests_total") {
 				return false
@@ -204,7 +238,7 @@ exporter:
 		response := r["Response"].(map[string]any)
 		port := int64(response["Port"].(float64))
 		byPort[port] = r
-		assertMetrics(t, metrics, r)
+		assertMetrics(t, metrics, r, wantLabels[r["Proto"].(string)])
 	}
 	deadline := time.After(8 * time.Second)
 	count := 0
@@ -258,13 +292,26 @@ exporter:
 	}
 	require.Equal(t, len(cases), count)
 	require.Empty(t, byPort)
+	accepted := len(cases)
+	if migrate {
+		accepted--
+	}
+	require.EventuallyWithT(t, func(c *assert.CollectT) {
+		process := scrape("/metrics")
+		assert.Contains(c, process, fmt.Sprintf(`packetd_trace_export_spans_total{result="accepted"} %d`+"\n", accepted))
+		if migrate {
+			assert.Contains(c, process, `packetd_trace_export_spans_total{result="rejected"} 1`+"\n")
+			assert.Contains(c, process, "packetd_trace_export_retries_total 1\n")
+		}
+		assert.NotContains(c, process, `packetd_trace_export_spans_total{result="unconfirmed"}`)
+	}, 3*time.Second, 100*time.Millisecond)
 	stop()
 	assertCalls(t, log, cases)
 	require.Empty(t, payloads, "unexpected additional OTLP batches at shutdown")
 }
 
 // Each protocol has exactly one series and one complete call in this isolated agent.
-func assertMetrics(t *testing.T, metrics string, r row) {
+func assertMetrics(t *testing.T, metrics string, r row, labels string) {
 	t.Helper()
 	proto := r["Proto"].(string)
 	elapsed, err := time.ParseDuration(r["Duration"].(string))
@@ -278,7 +325,7 @@ func assertMetrics(t *testing.T, metrics string, r row) {
 		"request_body_bytes_sum":         r["Request"].(map[string]any)["Size"].(float64),
 		"response_body_bytes_sum":        r["Response"].(map[string]any)["Size"].(float64),
 	}
-	got, err := metricSamples(metrics, proto, want)
+	got, err := metricSamples(metrics, proto, labels, want)
 	require.NoError(t, err)
 	for name, expected := range want {
 		require.Contains(t, got, name, "missing %s metric", proto)
@@ -288,8 +335,7 @@ func assertMetrics(t *testing.T, metrics string, r row) {
 
 // The fixture uses only simple label values. Compare the entire label set
 // independent of order, and reject extra series for any asserted metric.
-func metricSamples(metrics, proto string, want map[string]float64) (map[string]float64, error) {
-	labels := map[string]string{"http": `method="GET",status_code="200"`, "grpc": `status_code="7"`}
+func metricSamples(metrics, proto, labels string, want map[string]float64) (map[string]float64, error) {
 	got := make(map[string]float64)
 	for _, line := range strings.Split(metrics, "\n") {
 		if !strings.HasPrefix(line, proto+"_") {
@@ -311,8 +357,8 @@ func metricSamples(metrics, proto string, want map[string]float64) (map[string]f
 		}
 		pairs := strings.Split(strings.TrimSuffix(raw, "}"), ",")
 		slices.Sort(pairs)
-		if strings.Join(pairs, ",") != labels[proto] {
-			return nil, fmt.Errorf("unexpected labels on %s, want %s", line, labels[proto])
+		if strings.Join(pairs, ",") != labels {
+			return nil, fmt.Errorf("unexpected labels on %s, want %s", line, labels)
 		}
 		value, err := strconv.ParseFloat(fields[1], 64)
 		if err != nil {
@@ -326,7 +372,8 @@ func metricSamples(metrics, proto string, want map[string]float64) (map[string]f
 func TestMetricSamplesRejectDuplicateOrUnexpectedSeries(t *testing.T) {
 	want := map[string]float64{"requests_total": 1}
 	one := `http_requests_total{status_code="200",method="GET"} 1`
-	got, err := metricSamples(one, "http", want)
+	const labels = `method="GET",status_code="200"`
+	got, err := metricSamples(one, "http", labels, want)
 	require.NoError(t, err)
 	require.Equal(t, want, got)
 	for _, extra := range []string{
@@ -334,11 +381,11 @@ func TestMetricSamplesRejectDuplicateOrUnexpectedSeries(t *testing.T) {
 		`http_requests_total{method="GET",status_code="200",extra="one"} 1`,
 		`http_requests_total{status_code="200"} 1`,
 	} {
-		_, err = metricSamples(one+"\n"+extra, "http", want)
+		_, err = metricSamples(one+"\n"+extra, "http", labels, want)
 		require.Error(t, err)
 	}
-	_, err = metricSamples("dns_requests_total 1\ndns_requests_total 999", "dns", want)
+	_, err = metricSamples("dns_requests_total 1\ndns_requests_total 999", "dns", "", want)
 	require.ErrorContains(t, err, "duplicate series")
-	_, err = metricSamples(`grpc_requests_total{status_code="200"} 1`, "grpc", want)
+	_, err = metricSamples(`grpc_requests_total{status_code="200"} 1`, "grpc", `status_code="7"`, want)
 	require.ErrorContains(t, err, "unexpected labels")
 }

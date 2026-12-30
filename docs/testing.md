@@ -35,7 +35,8 @@ sudo setcap -r ./packetd
 在有 BPF 读取权限的 macOS 上直接执行 `make test-e2e`。
 服务端、客户端和 OTLP 接收端都在本机。测试使用 HTTP、HTTP/2、gRPC、Redis 和 DNS 的线格式样本，
 不依赖真实 SDK。按协议和服务端口核对 JSON、请求数、耗时与双向字节数直方图、Span 耗时和大小，额外验证 HTTP 的状态和 traceparent 关联。
-每个协议只产生一次调用，指标必须具有完全匹配的标签和唯一的序列。进程退出后再次核对记录总数。
+默认和迁移两种场景各启动一次 agent，每个协议在每个场景只产生一次调用，指标必须具有完全匹配的标签和唯一的序列。进程退出后再次核对记录总数。
+迁移场景同时核对 gRPC 兼容标签和两个显式状态标签，并让本机 OTLP 接收端先返回 503、重试后拒收一条。测试从 `/metrics` 检查最终接收数、拒收数和重试次数。详见[导出和回执](./observability.md#otlphttp-导出和回执)。
 只运行 `go test ./...` 时，未设置环境变量的外部进程测试会跳过。
 
 [Linux 抓包测试](../sniffer/libpcap/pcap_linux_test.go) 单独验证 `lo` 和 `any`。在空过滤器、端口过滤器及两种重载方向下，每个回环数据报都应只收到一次。
@@ -61,7 +62,7 @@ HTTP/1.1 与 Redis 对同一连接采用有序配对，最多保留 1024 个请�
 [DNS 测试](../protocol/pdns/datagram_length_test.go) 在回答、授权和附加区分别改变资源记录长度，再用同一解码器读取正常报文。
 DNS 每个连接保留至多 64 个候选查询，在一分钟的采集时间内按 ID、操作码、问题名、类型和类匹配。无问题段的响应只接受唯一候选。
 [控制器停机测试](../controller/shutdown_test.go) 在记录入队后立即停机，逐行检查 JSON 是否完整且唯一，并检查连接池和管理端口是否释放。
-[追踪停机测试](../controller/trace_shutdown_test.go) 验证健康接收端能收到最后一批。停机时未完成和排队中的 OTLP 请求共用一个导出超时预算，超时后记录未发送的 Span 数，不能保证远端全部接收。
+[追踪停机测试](../controller/trace_shutdown_test.go) 验证健康接收端能收到最后一批。停机时未完成和排队中的 OTLP 请求共用一个导出超时预算，超时后记录未确认的 Span 数，不能保证远端全部接收。使用 `go test -race ./exporter/... ./controller` 复查回执、重试、超时和停机计数。
 [路由测试](../controller/portpools_routing_test.go) 覆盖 TCP 与 UDP 同端口、不同主机和无效重载。主机名在加载时解析，重载失败保留原路由。
 以上测试都包含在 `go test -race ./...` 中。
 
