@@ -235,7 +235,7 @@ Network
 				Method:  http.MethodPost,
 				Proto:   "HTTP/1.1",
 				URL:     "/chunked",
-				Size:    27,
+				Size:    len("PacketdDeveloperNetwork"),
 				Chunked: true,
 				Header:  http.Header{},
 			},
