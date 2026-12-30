@@ -21,7 +21,52 @@ import (
 
 	"github.com/packetd/packetd/common"
 	"github.com/packetd/packetd/common/socket"
+	"github.com/packetd/packetd/internal/zerocopy"
 )
+
+func TestCrossDirectionResetKeepsHPACKContinuations(t *testing.T) {
+	st := socket.Tuple{SrcPort: 52003, DstPort: 8080}
+	client := NewDecoder(st, 8080, common.NewOptions()).(*decoder)
+	server := NewDecoder(st.Mirror(), 8080, common.NewOptions()).(*decoder)
+	defer client.Free()
+	defer server.Free()
+	m := NewStreamMatcher()
+	client.BindMatcher(m)
+	server.BindMatcher(m)
+	// Insert :path = /test with incremental indexing. The reset can cross
+	// the remaining CONTINUATION in flight from the opposite direction.
+	b := []byte("\x82\x44\x05/test")
+	first, err := client.Decode(zerocopy.NewBuffer(buildFrame(1, frameHeaders, flagEndStream, b[:4])), startTime)
+	require.NoError(t, err)
+	require.Empty(t, first)
+	_, err = server.Decode(zerocopy.NewBuffer(buildFrame(1, frameRSTStream, 0, make([]byte, 4))), startTime)
+	require.NoError(t, err)
+	require.Empty(t, client.streams)
+	cont := buildFrame(1, frameContinuation, flagEndHeaders, b[4:])
+	follow := buildFrame(3, frameHeaders, flagEndHeaders|flagEndStream, []byte{0x82, 0xbe})
+	got, err := client.Decode(zerocopy.NewBuffer(append(cont, follow...)), startTime)
+	require.NoError(t, err)
+	require.Len(t, got, 1)
+	require.Equal(t, "/test", got[0].Obj.(*Request).Path)
+	require.Equal(t, uint32(3), got[0].Obj.(*Request).StreamID)
+	require.Empty(t, client.pending)
+}
+
+func TestCompleteHeaderDoesNotEvictActiveStream(t *testing.T) {
+	d := NewDecoder(socket.Tuple{DstPort: 8080}, 8080, common.NewOptions()).(*decoder)
+	defer d.Free()
+	for i := range MaxConcurrentStreams {
+		b := buildFrame(i*2+1, frameHeaders, flagEndHeaders, []byte{0x82, 0x84})
+		_, err := d.Decode(zerocopy.NewBuffer(b), startTime)
+		require.NoError(t, err)
+	}
+	short := buildFrame(2*MaxConcurrentStreams+1, frameHeaders, flagEndHeaders|flagEndStream, []byte{0x82, 0x84})
+	last := buildFrame(1, frameData, flagEndStream, nil)
+	got, err := d.Decode(zerocopy.NewBuffer(append(short, last...)), startTime)
+	require.NoError(t, err)
+	require.Len(t, got, 2)
+	require.Equal(t, uint32(1), got[1].Obj.(*Request).StreamID)
+}
 
 func TestResetsDoNotEvictLongRequest(t *testing.T) {
 	for _, mode := range []string{"server-cancel", "client-cancel", "early-response", "coalesced-reset", "partial-request", "partial-response"} {

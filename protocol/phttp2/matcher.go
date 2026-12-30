@@ -51,10 +51,7 @@ type resetID uint32
 func (m *streamMatcher) reset(id uint32) {
 	for _, d := range [...]*decoder{m.client, m.server} {
 		if d != nil {
-			delete(d.streams, id)
-			if d.pending.id == id {
-				d.pending = headerBlock{}
-			}
+			d.removeStream(id)
 		}
 	}
 	if half, ok := m.pending[id]; ok {

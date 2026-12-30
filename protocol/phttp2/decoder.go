@@ -14,7 +14,6 @@
 package phttp2
 
 import (
-	"math"
 	"time"
 
 	"github.com/packetd/packetd/common"
@@ -31,11 +30,12 @@ type decoder struct {
 	st         socket.TupleRaw
 	serverPort socket.Port
 
-	frames  frameReader
-	pending headerBlock
-	hfd     *HeaderFieldDecoder
-	streams map[uint32]*stream
-	matcher *streamMatcher
+	frames      frameReader
+	pending     headerBlock
+	hfd         *HeaderFieldDecoder
+	streams     map[uint32]*stream
+	first, last uint32
+	matcher     *streamMatcher
 }
 
 func NewDecoder(st socket.Tuple, serverPort socket.Port, opts common.Options) protocol.Decoder {
@@ -137,7 +137,7 @@ func (d *decoder) dispatch(f frame, t time.Time) *role.Object {
 		if f.invalid && f.kind != frameData {
 			d.discardBlock(f.id)
 		} else {
-			delete(d.streams, f.id)
+			d.removeStream(f.id)
 		}
 		return nil
 	}
@@ -147,17 +147,35 @@ func (d *decoder) dispatch(f frame, t time.Time) *role.Object {
 	s := d.streams[f.id]
 	if s == nil {
 		switch f.kind {
+		case frameContinuation:
+			// A reset from the peer can cross a fragmented header block.
+			// Finish updating HPACK without recreating the cancelled stream.
+			d.readHeaders(nil, f)
+			return nil
 		case framePriority, frameWindowUpdate:
 			// 控制帧可能先于 HEADERS 到达。仅在有空位时保留它的字节数。
 			if len(d.streams) >= MaxConcurrentStreams {
 				return nil
 			}
-			s = d.newStream(f.id)
+			s = d.newStream(f.id, true)
 		case frameHeaders, framePushPromise:
-			s = d.newStream(f.id)
+			const complete = flagEndStream | flagEndHeaders
+			if f.kind == frameHeaders && f.flags&complete == complete {
+				// A self-contained header needs no persistent stream slot.
+				one := stream{size: headerLength + f.length}
+				if d.readHeaders(&one, f) {
+					return d.archive(f.id, &one, t)
+				}
+				return nil
+			}
+			s = d.newStream(f.id, false)
 		default:
 			return nil
 		}
+	} else if (f.kind == frameHeaders || f.kind == framePushPromise) && s.header.fields == nil && d.last != f.id {
+		// A priority-only entry becomes an active stream on its first header.
+		d.unlinkStream(s)
+		d.appendStream(f.id, s)
 	}
 	s.size += headerLength + f.length
 	switch f.kind {
@@ -172,24 +190,54 @@ func (d *decoder) dispatch(f frame, t time.Time) *role.Object {
 	default:
 		return nil
 	}
-	delete(d.streams, f.id)
+	d.removeStream(f.id)
 	return d.archive(f.id, s, t)
 }
 
-func (d *decoder) newStream(id uint32) *stream {
-	// 抓包可能从大流 ID 开始。限制在途数量，优先清理只有控制帧的记录。
+// Link idle control frames at the front and active streams at the back.
+// Evicting the oldest entry is bounded even for long runs of partial headers.
+func (d *decoder) newStream(id uint32, idle bool) *stream {
 	if len(d.streams) >= MaxConcurrentStreams {
-		oldest := uint32(math.MaxUint32)
-		for sid, candidate := range d.streams {
-			if candidate.header.fields == nil {
-				oldest = sid
-				break
-			}
-			oldest = min(oldest, sid)
-		}
-		delete(d.streams, oldest)
+		d.removeStream(d.first)
 	}
 	s := &stream{}
 	d.streams[id] = s
+	if idle && d.first != 0 {
+		d.streams[d.first].prev = id
+		s.next = d.first
+		d.first = id
+	} else {
+		d.appendStream(id, s)
+	}
 	return s
+}
+
+func (d *decoder) appendStream(id uint32, s *stream) {
+	if d.last == 0 {
+		d.first = id
+	} else {
+		d.streams[d.last].next = id
+	}
+	s.prev, s.next = d.last, 0
+	d.last = id
+}
+
+func (d *decoder) unlinkStream(s *stream) {
+	if s.prev == 0 {
+		d.first = s.next
+	} else {
+		d.streams[s.prev].next = s.next
+	}
+	if s.next == 0 {
+		d.last = s.prev
+	} else {
+		d.streams[s.next].prev = s.prev
+	}
+}
+
+func (d *decoder) removeStream(id uint32) {
+	if s := d.streams[id]; s != nil {
+		d.unlinkStream(s)
+		delete(d.streams, id)
+	}
 }

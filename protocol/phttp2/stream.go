@@ -30,9 +30,10 @@ const (
 )
 
 type stream struct {
-	header streamHeader
-	first  time.Time
-	size   int
+	header     streamHeader
+	first      time.Time
+	size       int
+	prev, next uint32
 }
 
 // headerBlock 记录起始帧的语义。CONTINUATION 只能结束头块，不能改变 END_STREAM。
@@ -44,7 +45,7 @@ type headerBlock struct {
 }
 
 func (d *decoder) discardBlock(id uint32) {
-	delete(d.streams, id)
+	d.removeStream(id)
 	d.pending = headerBlock{}
 	// 丢失头块后旧索引可能指向错误的字段。
 	d.hfd.reset()
@@ -78,6 +79,12 @@ func (d *decoder) readHeaders(s *stream, f frame) bool {
 	if f.kind == frameContinuation {
 		fragment = append(block.buf, fragment...)
 	}
+	if s == nil {
+		if !d.hfd.walk(fragment, nil) {
+			d.discardBlock(f.id)
+		}
+		return false
+	}
 	// 始终更新 HPACK 动态表。仅把显式指定的响应尾部字段合并到元数据。
 	// 1xx 后的最终响应和 gRPC Trailers-Only 响应仍需解析 :status。
 	promise := block.kind == framePushPromise && uint16(d.serverPort) != d.st.DstPort
@@ -96,7 +103,7 @@ func (d *decoder) readHeaders(s *stream, f frame) bool {
 	if h.Method != "" || h.Status != "" {
 		s.header = h
 	} else if s.header.fields == nil || !h.trailers {
-		delete(d.streams, f.id)
+		d.removeStream(f.id)
 		return false
 	}
 	return block.endStream
