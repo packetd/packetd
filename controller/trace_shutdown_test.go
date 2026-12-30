@@ -125,7 +125,11 @@ func TestStopUsesConfiguredDefaultsForPartialBatch(t *testing.T) {
 	t.Cleanup(receiver.Close)
 	c, _ := traceController(t, receiver.URL, "")
 	c.rtCh <- traceCall(0)
+	require.Eventually(t, func() bool {
+		return c.Pending() == (Pending{Spans: 1})
+	}, time.Second, time.Millisecond)
 	c.Stop()
+	require.Zero(t, c.Pending())
 	require.Equal(t, int32(1), calls.Load())
 }
 

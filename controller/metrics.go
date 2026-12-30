@@ -20,6 +20,20 @@ import (
 	"github.com/packetd/packetd/common"
 )
 
+// Pending is a best-effort shutdown snapshot. The counts are at different
+// stages of the pipeline and must not be added together as a loss estimate.
+type Pending struct {
+	RoundTrips int
+	JSONLines  int64
+	Spans      int64
+}
+
+// Pending snapshots queue depths and in-flight work without waiting for Stop.
+func (c *Controller) Pending() Pending {
+	lines, spans := c.exp.Pending()
+	return Pending{RoundTrips: len(c.rtCh), JSONLines: lines, Spans: spans}
+}
+
 var (
 	uptime = promauto.NewGauge(
 		prometheus.GaugeOpts{

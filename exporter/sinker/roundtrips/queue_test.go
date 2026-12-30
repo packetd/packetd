@@ -98,6 +98,7 @@ func TestOutputQueueLimits(t *testing.T) {
 			s.queue.mu.Unlock()
 			require.Equal(t, 2, count)
 			require.Equal(t, 5, used)
+			require.EqualValues(t, 3, s.PendingJSON(), "exclude full and oversized lines")
 			release()
 			s.Close()
 			require.Len(t, w.writes, 3)
@@ -144,6 +145,7 @@ func TestBlockingQueueRecoveryAndClose(t *testing.T) {
 			defer s.queue.mu.Unlock()
 			return s.queue.flush
 		}, time.Second, time.Millisecond)
+		require.EqualValues(t, 3, s.PendingJSON(), "writer, buffered line and blocked producer")
 		if stop {
 			go s.Close()
 			select {
@@ -162,6 +164,7 @@ func TestBlockingQueueRecoveryAndClose(t *testing.T) {
 			require.Len(t, w.writes, 3)
 		}
 		require.ErrorIs(t, s.SinkJSON([]byte("3\n")), io.ErrClosedPipe)
+		require.Zero(t, s.PendingJSON())
 	}
 }
 
@@ -204,6 +207,7 @@ func TestShortWriteIsUnconfirmed(t *testing.T) {
 	before := outputCounts(t)
 	s := &Sinker{wc: shortWriter{}}
 	require.ErrorIs(t, s.SinkJSON([]byte("x\n")), io.ErrShortWrite)
+	require.Zero(t, s.PendingJSON())
 	cfg := exporter.RoundTripsConfig{Async: true, BatchSize: 3, FlushInterval: time.Minute}
 	require.NoError(t, cfg.Validate())
 	s = newSink(cfg, shortWriter{}, nil)
@@ -211,6 +215,7 @@ func TestShortWriteIsUnconfirmed(t *testing.T) {
 		require.NoError(t, s.SinkJSON([]byte("x\n")))
 	}
 	s.Close()
+	require.Zero(t, s.PendingJSON())
 	after := outputCounts(t)
 	require.Equal(t, 4.0, after["unconfirmed"]-before["unconfirmed"])
 	require.Equal(t, before["written"], after["written"])

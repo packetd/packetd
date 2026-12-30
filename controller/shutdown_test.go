@@ -20,6 +20,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -85,6 +86,8 @@ exporter:
 	c, err := New(cfg, "")
 	require.NoError(t, err)
 	t.Cleanup(c.Stop)
+	c.rtCh <- numberedCall(0)
+	require.Equal(t, Pending{RoundTrips: 1}, c.Pending())
 	require.NoError(t, c.Start())
 	reachable := func() bool {
 		c, err := net.DialTimeout("tcp4", addr, 50*time.Millisecond)
@@ -100,10 +103,15 @@ exporter:
 	require.NotNil(t, pool)
 	require.NotNil(t, pool.GetOrCreate(st, port))
 	const total = 256
-	for i := range total {
+	for i := 1; i < total; i++ {
 		c.rtCh <- numberedCall(i)
 	}
-	c.Stop()
+	var stops sync.WaitGroup
+	for range 8 {
+		stops.Go(c.Stop)
+	}
+	stops.Wait()
+	require.Zero(t, c.Pending())
 	require.False(t, reachable(), "still listening on %s", addr)
 	if active := pool.ActiveConns(); active != 0 {
 		t.Errorf("active after stop = %d", active)

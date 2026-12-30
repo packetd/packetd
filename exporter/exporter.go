@@ -211,6 +211,15 @@ func (e *Exporter) loopExportTraces() {
 	}
 }
 
+// Pending samples outstanding work without waiting on a writer or collector.
+// Custom round-trip sinks may opt in to reporting their pending JSON lines.
+func (e *Exporter) Pending() (jsonLines, spans int64) {
+	if s, ok := e.roundTripsSinker.(interface{ PendingJSON() int64 }); ok {
+		jsonLines = s.PendingJSON()
+	}
+	return jsonLines, e.pendingSpans.Load()
+}
+
 // BeginShutdown starts a single budget for outstanding and queued HTTP requests.
 // Arm it before stopping capture, which may already be blocked by the trace queue.
 func (e *Exporter) BeginShutdown() {

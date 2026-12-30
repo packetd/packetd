@@ -63,10 +63,10 @@ func (q *outputQueue) notify() {
 	}
 }
 
-func (q *outputQueue) enqueue(line []byte) error {
+func (q *outputQueue) enqueue(line []byte) (queued bool, err error) {
 	if len(line) > q.limit {
 		oversized.Inc()
-		return errTooLarge
+		return false, errTooLarge
 	}
 	q.mu.Lock()
 	defer q.mu.Unlock()
@@ -75,12 +75,12 @@ func (q *outputQueue) enqueue(line []byte) error {
 		q.notify()
 		if q.drop {
 			dropped.Inc()
-			return nil
+			return false, nil
 		}
 		q.space.Wait()
 	}
 	if q.closed {
-		return io.ErrClosedPipe
+		return false, io.ErrClosedPipe
 	}
 	q.lines[(q.head+q.count)%len(q.lines)] = queuedLine{data: line, at: time.Now()}
 	q.count++
@@ -91,7 +91,7 @@ func (q *outputQueue) enqueue(line []byte) error {
 	if q.count == 1 || q.count == q.batchSize || q.bytes >= q.batchBytes {
 		q.notify()
 	}
-	return nil
+	return true, nil
 }
 
 func (q *outputQueue) finish() {

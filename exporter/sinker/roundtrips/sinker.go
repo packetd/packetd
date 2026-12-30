@@ -39,6 +39,7 @@ type Sinker struct {
 	queue     *outputQueue
 	closeOnce sync.Once
 	nextLog   atomic.Int64
+	pending   atomic.Int64
 }
 
 func New(conf exporter.Config) (exporter.Sinker, error) {
@@ -85,17 +86,28 @@ func (s *Sinker) Sink(data any) error {
 	return s.SinkJSON(b)
 }
 
+// PendingJSON includes producers waiting for space, queued lines and writes
+// still in progress. Read without queue locks, even during a stalled shutdown.
+func (s *Sinker) PendingJSON() int64 { return s.pending.Load() }
+
 // SinkJSON accepts one immutable line including its delimiter. The caller
 // must not reuse the backing array after handing it to this sink.
 func (s *Sinker) SinkJSON(line []byte) error {
-	if s.queue != nil {
-		return s.queue.enqueue(line)
+	// Reserve before handing off to the writer, which may finish first.
+	s.pending.Add(1)
+	if s.queue == nil {
+		return s.write(line, 1)
 	}
-	return s.write(line, 1)
+	queued, err := s.queue.enqueue(line)
+	if !queued {
+		s.pending.Add(-1)
+	}
+	return err
 }
 
 func (s *Sinker) write(b []byte, records int) error {
 	n, err := s.wc.Write(b)
+	s.pending.Add(-int64(records))
 	if err == nil && n != len(b) {
 		err = io.ErrShortWrite
 	}
