@@ -28,6 +28,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/packetd/packetd/exporter"
+	"github.com/packetd/packetd/exporter/sinker/internal/httpretry"
 )
 
 func TestRetryStatusAndTransport(t *testing.T) {
@@ -49,7 +50,7 @@ func TestRetryAfter(t *testing.T) {
 		now.Add(3 * time.Second).Format(http.TimeFormat): 3 * time.Second,
 		now.Add(-time.Hour).Format(http.TimeFormat):      0,
 	} {
-		require.Equal(t, want, retryAfter(header, now), header)
+		require.Equal(t, want, httpretry.After(header, now), header)
 	}
 }
 

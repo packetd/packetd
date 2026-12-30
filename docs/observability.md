@@ -58,6 +58,10 @@ type Response struct {
 
 ## Metrics
 
+`/protocol/metrics` 在内存中生成完整快照，释放指标锁后发送。每份默认最多 32 MiB，默认同时允许 2 份，包括慢客户端持有的响应。可调整 `server.maxSnapshotBytes` 和 `server.maxConcurrentScrapes`，0 表示默认值，并发上限为 64，二者乘积最多 512 MiB。达到并发或大小限制时返回 503。未设置服务端超时时，协议指标端点的写入超时为 1 分钟。进程端点 `/metrics` 暴露最近一份完整快照大小 `packetd_metrics_snapshot_bytes` 和 `packetd_metrics_scrape_errors_total{reason="busy|size|write"}`。
+
+Remote Write 在后台发送同一份压缩快照。只有 HTTP 2xx 表示接收，重定向和其他永久错误不重试。429、5xx 最多重试两次，使用带抖动的指数退避并尊重 Retry-After。发送与退避共享 `exporter.metrics.timeout`，关闭时取消。过期快照不会无限排队。使用 `packetd_remote_write_attempts_total` 区分接收、限流、服务端失败、拒绝和传输错误。该指标按尝试计数，重复发送可能遇到下游已处理过的样本。
+
 Metrics 使用 Prometheus 命名风格，指标名称均以协议名称作为前缀，同时所有指标都有以下**公共维度**，下文不再赘述：
 
 - client_address

@@ -15,13 +15,13 @@ package controller
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"strconv"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 
-	"github.com/packetd/packetd/connstream"
 	"github.com/packetd/packetd/internal/sigs"
 	"github.com/packetd/packetd/logger"
 )
@@ -49,11 +49,13 @@ func (c *Controller) routeMetrics(w http.ResponseWriter, r *http.Request) {
 }
 
 func (c *Controller) routeProtoMetrics(w http.ResponseWriter, r *http.Request) {
-	c.pps.RangePoolStats(func(stats connstream.TupleStats) {
-		c.updatePoolStats(stats)
+	c.svr.ServeSnapshot(w, r, func(dst io.Writer) {
+		if c.cfg.Layer4Metrics.Enabled {
+			c.pps.RangePoolStats(c.updatePoolStats)
+		}
+		c.updateActivePoolConns(c.pps.ActivePoolConns())
+		c.metricsStorage.WritePrometheus(dst)
 	})
-	c.updateActivePoolConns(c.pps.ActivePoolConns())
-	c.metricsStorage.WritePrometheus(w)
 }
 
 func (c *Controller) routeLogger(w http.ResponseWriter, r *http.Request) {

@@ -26,16 +26,19 @@ import (
 )
 
 type Config struct {
-	Enabled bool          `config:"enabled"`
-	Address string        `config:"address"`
-	Pprof   bool          `config:"pprof"`
-	Timeout time.Duration `config:"timeout"`
+	MaxSnapshotBytes     int           `config:"maxSnapshotBytes"`
+	MaxConcurrentScrapes int           `config:"maxConcurrentScrapes"`
+	Enabled              bool          `config:"enabled"`
+	Address              string        `config:"address"`
+	Pprof                bool          `config:"pprof"`
+	Timeout              time.Duration `config:"timeout"`
 }
 
 type Server struct {
-	config Config
-	router *mux.Router
-	server *http.Server
+	snapshots chan *snapshot
+	config    Config
+	router    *mux.Router
+	server    *http.Server
 }
 
 // New 创建并返回 Server 实例
@@ -50,10 +53,16 @@ func New(conf *confengine.Config) (*Server, error) {
 		return nil, nil
 	}
 
+	slots, err := newSnapshots(config)
+	if err != nil {
+		return nil, err
+	}
+
 	router := mux.NewRouter()
 	s := &Server{
-		config: config,
-		router: router,
+		config:    config,
+		snapshots: slots,
+		router:    router,
 		server: &http.Server{
 			Handler:      router,
 			ReadTimeout:  config.Timeout,

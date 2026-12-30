@@ -28,6 +28,7 @@ import (
 
 	"github.com/packetd/packetd/common"
 	"github.com/packetd/packetd/exporter"
+	"github.com/packetd/packetd/exporter/sinker/internal/httpretry"
 )
 
 func init() {
@@ -100,7 +101,7 @@ func (s *Sinker) Sink(data any) error {
 		if !errors.As(err, &transient) {
 			return err
 		}
-		if err := waitForRetry(ctx, attempt, transient.after); err != nil {
+		if err := httpretry.Wait(ctx, attempt, transient.after); err != nil {
 			return err
 		}
 	}
@@ -144,7 +145,7 @@ func (s *Sinker) post(ctx context.Context, b []byte, sent int64) error {
 	if rsp.StatusCode != http.StatusOK {
 		err := fmt.Errorf("OTLP export returned HTTP %d", rsp.StatusCode)
 		if retryableStatus(rsp.StatusCode) {
-			return &transientError{err: err, after: retryAfter(rsp.Header.Get("Retry-After"), time.Now())}
+			return &transientError{err: err, after: httpretry.After(rsp.Header.Get("Retry-After"), time.Now())}
 		}
 		return err
 	}

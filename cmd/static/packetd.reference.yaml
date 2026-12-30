@@ -93,6 +93,12 @@ server.address: ":9091"
 # timeout HTTP 服务超时时间
 server.timeout: 1m
 
+# 协议指标完整快照的字节上限，默认 32 MiB。超限返回 503，不发送部分结果
+server.maxSnapshotBytes: 33554432
+
+# 同时生成和发送的协议快照数，默认 2。总预算不得超过 512 MiB
+server.maxConcurrentScrapes: 2
+
 # Default: false
 # pprof 是否开启 pprof
 server.pprof: true
@@ -328,7 +334,7 @@ exporter.metrics:
   interval: 1m
 
   # Default: 15s
-  # timeout 上报超时时间
+  # timeout 同一份快照发送及退避的总时限。HTTP 429、5xx 最多额外尝试两次
   timeout: 15s
 
 # exporter roundtrips 配置 是否将 roundtrip 以 JSON 数据写入文件或标准输出

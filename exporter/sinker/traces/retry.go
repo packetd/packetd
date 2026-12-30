@@ -14,13 +14,10 @@
 package traces
 
 import (
-	"context"
 	"errors"
 	"io"
-	"math/rand/v2"
 	"net"
 	"net/http"
-	"strconv"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -60,35 +57,4 @@ func retryableTransport(err error) bool {
 	}
 	var op *net.OpError
 	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.As(err, &op)
-}
-
-func retryAfter(value string, now time.Time) time.Duration {
-	if value == "" {
-		return 0
-	}
-	if seconds, err := strconv.ParseUint(value, 10, 64); err == nil || errors.Is(err, strconv.ErrRange) {
-		const longest = time.Duration(1<<63 - 1)
-		if seconds > uint64(longest/time.Second) {
-			return longest
-		}
-		return time.Duration(seconds) * time.Second
-	}
-	if at, err := http.ParseTime(value); err == nil {
-		return max(at.Sub(now), 0)
-	}
-	return 0
-}
-
-func waitForRetry(ctx context.Context, attempt int, after time.Duration) error {
-	// The limit on maxRetries caps the shift. A collector can request a longer delay.
-	backoff := (100 * time.Millisecond) << attempt
-	delay := max(after, backoff+rand.N(backoff/2))
-	timer := time.NewTimer(delay)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-timer.C:
-		return ctx.Err()
-	}
 }
