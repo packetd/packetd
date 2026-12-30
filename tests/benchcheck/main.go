@@ -1,4 +1,4 @@
-// Command benchcheck compares allocation medians from interleaved Go benchmark runs.
+// Command benchcheck compares interleaved Go benchmark runs.
 package main
 
 import (
@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"math"
 	"os"
 	"slices"
 	"strconv"
@@ -17,8 +18,7 @@ import (
 
 type samples map[string][]float64
 
-// Read the two integer metrics emitted by -benchmem. Timing and throughput
-// fluctuate on shared runners and are left to benchstat.
+// Keep sample order so timing changes can be checked in paired rounds.
 func read(r io.Reader) (samples, error) {
 	out := make(samples)
 	scan := bufio.NewScanner(r)
@@ -28,16 +28,24 @@ func read(r io.Reader) (samples, error) {
 			continue
 		}
 		fields := strings.Fields(line)
-		for _, unit := range []string{"B/op", "allocs/op"} {
+		for _, unit := range []string{"B/op", "allocs/op", "ns/op"} {
 			pos := slices.Index(fields, unit)
 			if pos < 3 {
 				return nil, fmt.Errorf("%s missing %s", fields[0], unit)
+			}
+			key := fields[0] + " " + unit
+			if unit == "ns/op" {
+				n, err := strconv.ParseFloat(fields[pos-1], 64)
+				if err != nil || n <= 0 || math.IsNaN(n) || math.IsInf(n, 0) {
+					return nil, fmt.Errorf("%s invalid %s: %s", fields[0], unit, fields[pos-1])
+				}
+				out[key] = append(out[key], n)
+				continue
 			}
 			n, err := strconv.ParseUint(fields[pos-1], 10, 64)
 			if err != nil {
 				return nil, fmt.Errorf("%s invalid %s: %w", fields[0], unit, err)
 			}
-			key := fields[0] + " " + unit
 			out[key] = append(out[key], float64(n))
 		}
 	}
@@ -51,6 +59,7 @@ func read(r io.Reader) (samples, error) {
 }
 
 func median(values []float64) float64 {
+	values = slices.Clone(values)
 	slices.Sort(values)
 	n := len(values)
 	return (values[(n-1)/2] + values[n/2]) / 2
@@ -73,6 +82,19 @@ func check(before, after io.Reader, count int) error {
 			failures = append(failures, fmt.Errorf("missing %s", key))
 		case len(a) != count || len(b) != count:
 			failures = append(failures, fmt.Errorf("%s expected %d samples, got %d and %d", key, count, len(a), len(b)))
+		case strings.HasSuffix(key, " ns/op"):
+			// Shared runners are noisy. Require both a large median change
+			// and the same effect in at least 80% of interleaved pairs.
+			slow := 0
+			for i := range a {
+				if b[i]*100 > a[i]*130 {
+					slow++
+				}
+			}
+			prev, cur := median(a), median(b)
+			if count >= 5 && slow*5 >= count*4 && cur*100 > prev*130 {
+				failures = append(failures, fmt.Errorf("%s median %.1f -> %.1f exceeds 30%% in %d/%d rounds", key, prev, cur, slow, count))
+			}
 		default:
 			prev, cur := median(a), median(b)
 			if cur*100 > prev*110 {
@@ -110,4 +132,9 @@ func main() {
 		os.Exit(1)
 	}
 	fmt.Printf("Allocation medians are within 10%% of baseline (%d samples per revision).\n", *count)
+	if *count < 5 {
+		fmt.Println("Timing check needs at least five paired samples.")
+	} else {
+		fmt.Println("No repeated timing regression above 30% in at least 80% of paired samples.")
+	}
 }

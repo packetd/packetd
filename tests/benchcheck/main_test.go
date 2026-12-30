@@ -26,6 +26,9 @@ func TestCheck(t *testing.T) {
 		{"extra workload", base + base + strings.ReplaceAll(base+base, "HTTP2", "GRPC"), "unexpected"},
 		{"truncated metrics", base + "BenchmarkRoundTrip/HTTP2 30 115 ns/op\n", "B/op"},
 		{"invalid metric", strings.ReplaceAll(base+base, "1000", "NaN"), "B/op"},
+		{"invalid time", strings.ReplaceAll(base+base, "125", "NaN"), "ns/op"},
+		{"infinite time", strings.ReplaceAll(base+base, "125", "+Inf"), "ns/op"},
+		{"missing time", strings.ReplaceAll(base+base, "125 ns/op", ""), "ns/op"},
 		{"empty", "PASS\n", "no benchmark"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -37,6 +40,26 @@ func TestCheck(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestPairedTimeBudget(t *testing.T) {
+	const steady = "BenchmarkOneWay 10 100.0 ns/op 469 B/op 10 allocs/op\n"
+	slow := strings.Replace(steady, "100.0", "378", 1)
+	limit := strings.Replace(steady, "100.0", "130", 1)
+	base := strings.Repeat(steady, 10)
+	compare := func(a, b string) error {
+		return check(strings.NewReader(a), strings.NewReader(b), 10)
+	}
+	require.NoError(t, compare(base, strings.Repeat(limit, 10)))
+	require.NoError(t, compare(base, slow+strings.Repeat(steady, 9)))
+	require.NoError(t, compare(base, strings.Repeat(slow, 7)+strings.Repeat(steady, 3)))
+	require.ErrorContains(t, compare(base, strings.Repeat(slow, 8)+steady+steady), "8/10")
+	require.ErrorContains(t, compare(base, strings.Repeat(slow, 10)), "ns/op")
+	// Sorting before pairing would wrongly mark eight of these rounds slow.
+	fast := strings.Replace(steady, "100.0", "50", 1)
+	a := strings.Repeat(fast, 3) + strings.Repeat(steady, 7)
+	b := strings.Repeat(slow, 7) + strings.Repeat(steady, 3)
+	require.NoError(t, compare(a, b))
 }
 
 func TestMedianIgnoresOneOutlier(t *testing.T) {
