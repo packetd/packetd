@@ -30,7 +30,7 @@ const (
 )
 
 type stream struct {
-	header *HeaderFields
+	header streamHeader
 	first  time.Time
 	size   int
 }
@@ -60,7 +60,7 @@ func (d *decoder) readHeaders(s *stream, f frame) bool {
 	}
 
 	if f.kind != frameContinuation {
-		if s.header == nil {
+		if s.header.fields == nil {
 			s.first = f.first
 		}
 		d.pending = headerBlock{
@@ -78,20 +78,24 @@ func (d *decoder) readHeaders(s *stream, f frame) bool {
 	if f.kind == frameContinuation {
 		fragment = append(block.buf, fragment...)
 	}
-	h, ok := d.hfd.decode(fragment)
+	// 推送请求和最终响应之后的 trailers 只更新动态表，不覆盖原始字段。
+	// 1xx 后的最终响应和 gRPC Trailers-Only 响应仍需解析 :status。
+	promise := block.kind == framePushPromise && uint16(d.serverPort) != d.st.DstPort
+	if promise || (block.endStream && s.header.final()) {
+		if !d.hfd.walk(fragment, nil) {
+			d.discardBlock(f.id)
+			return false
+		}
+		return block.endStream
+	}
+	h, ok := d.hfd.decodeStream(fragment)
 	if !ok {
 		d.discardBlock(f.id)
 		return false
 	}
-	// 服务端推送的请求头不能覆盖父流的响应头。
-	if block.kind == framePushPromise && uint16(d.serverPort) != d.st.DstPort {
-		return false
-	}
-	// 普通 trailers 不含伪头，gRPC 成功响应可能只有 grpc-status。
-	// Trailers-Only 响应则自带 :status，需要保留该初始响应。
-	if h.Exist(headerMethod) || h.Exist(headerStatus) {
+	if h.Method != "" || h.Status != "" {
 		s.header = h
-	} else if s.header == nil || (!block.endStream && !h.IsTrailers()) {
+	} else if s.header.fields == nil || !h.trailers {
 		delete(d.streams, f.id)
 		return false
 	}
@@ -99,11 +103,11 @@ func (d *decoder) readHeaders(s *stream, f frame) bool {
 }
 
 func (d *decoder) archive(id uint32, s *stream, t time.Time) *role.Object {
-	if s.header == nil {
+	if s.header.fields == nil {
 		return nil
 	}
 	if uint16(d.serverPort) == d.st.DstPort {
-		field, hdr := s.header.RequestHeader()
+		field, hdr := s.header.RequestField, s.header.fields
 		if field.Method == "" {
 			return nil
 		}
@@ -121,7 +125,7 @@ func (d *decoder) archive(id uint32, s *stream, t time.Time) *role.Object {
 			Time:      s.first,
 		})
 	}
-	field, hdr := s.header.ResponseHeader()
+	field, hdr := s.header.ResponseField, s.header.fields
 	if field.Status == "" {
 		return nil
 	}

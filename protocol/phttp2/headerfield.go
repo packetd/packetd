@@ -151,6 +151,7 @@ func (hfs *HeaderFields) IsTrailers() bool {
 type HeaderFieldDecoder struct {
 	trailerKeys []string
 	decoder     *fasthttp2.HPACK
+	field       fasthttp2.HeaderField
 }
 
 // NewHeaderFieldDecoder 构建并返回 HeaderFieldDecoder 实例
@@ -167,38 +168,37 @@ func NewHeaderFieldDecoder(trailerKeys ...string) *HeaderFieldDecoder {
 //
 // 调用方必须保证传入完整的 Header 数据包 否则解析会出错
 func (hfd *HeaderFieldDecoder) Decode(b []byte) *HeaderFields {
-	fields, _ := hfd.decode(b)
+	fields := NewHeaderFields(hfd.trailerKeys...)
+	hfd.walk(b, func(f *fasthttp2.HeaderField) {
+		fields.Set(HeaderField{Name: f.Key(), Value: f.Value()})
+	})
 	return fields
 }
 
-func (hfd *HeaderFieldDecoder) decode(b []byte) (*HeaderFields, bool) {
-	var err error
-	buf := b
-
-	defer rescue.HandleCrash() // http2.field-decoder 实现有 bug 避免程序崩溃
-
-	headerFields := NewHeaderFields(hfd.trailerKeys...)
-	field := &fasthttp2.HeaderField{}
-	for len(buf) > 0 {
-		field.Reset()
-		buf, err = hfd.decoder.Next(field, buf)
-		if err != nil {
-			return headerFields, false
+// walk 只在回调期间借用字段。无需输出的头块也要解码，以更新 HPACK 动态表。
+func (hfd *HeaderFieldDecoder) walk(b []byte, visit func(*fasthttp2.HeaderField)) bool {
+	defer rescue.HandleCrash() // 第三方 HPACK 实现遇到畸形输入时可能 panic
+	for len(b) > 0 {
+		hfd.field.Reset()
+		next, err := hfd.decoder.Next(&hfd.field, b)
+		if err != nil || len(next) >= len(b) {
+			return false
 		}
-
-		if field.Key() == "" {
-			continue
+		b = next
+		if visit != nil && len(hfd.field.KeyBytes()) != 0 {
+			visit(&hfd.field)
 		}
-		headerFields.Set(HeaderField{
-			Name:  field.Key(),
-			Value: field.Value(),
-		})
 	}
-	return headerFields, true
+	// 常见字段复用临时空间，大字段不随长连接一直保留。
+	if cap(hfd.field.KeyBytes())+cap(hfd.field.ValueBytes()) > 4<<10 {
+		hfd.field = fasthttp2.HeaderField{}
+	}
+	return true
 }
 
 func (hfd *HeaderFieldDecoder) reset() {
 	hfd.decoder.Reset()
+	hfd.field = fasthttp2.HeaderField{}
 }
 
 // Release 释放 *Hpack 资源
