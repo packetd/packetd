@@ -209,24 +209,24 @@ func TestPriorityDoesNotEvictOpenHeaders(t *testing.T) {
 }
 
 func TestStreamMatcherBoundsAndDirection(t *testing.T) {
-	m := NewStreamMatcher().(streamMatcher)
+	m := NewStreamMatcher().(*streamMatcher)
 	for i := range uint32(MaxConcurrentStreams) {
 		id := 1001 + 2*i
 		require.Nil(t, m.Match(role.NewResponseObject(&Response{StreamID: id})))
 	}
-	require.Len(t, m, MaxConcurrentStreams)
-	first := m[1001]
+	require.Len(t, m.pending, MaxConcurrentStreams)
+	first := m.pending[1001].obj
 	require.Nil(t, m.Match(role.NewResponseObject(&Response{StreamID: 1001})))
 	pair := m.Match(role.NewRequestObject(&Request{StreamID: 1001}))
 	require.NotNil(t, pair)
 	require.Same(t, first, pair.Response)
-	require.Len(t, m, MaxConcurrentStreams-1)
+	require.Len(t, m.pending, MaxConcurrentStreams-1)
 
 	for _, id := range []uint32{1201, 1203} {
 		require.Nil(t, m.Match(role.NewRequestObject(&Request{StreamID: id})))
 	}
-	require.Len(t, m, MaxConcurrentStreams)
-	require.NotContains(t, m, uint32(1003))
+	require.Len(t, m.pending, MaxConcurrentStreams)
+	require.NotContains(t, m.pending, uint32(1003))
 	require.Nil(t, m.Match(role.NewRequestObject(&Request{StreamID: 1203})))
 	pair = m.Match(role.NewResponseObject(&Response{StreamID: 1203}))
 	require.NotNil(t, pair)

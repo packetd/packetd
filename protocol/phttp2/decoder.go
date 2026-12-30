@@ -35,6 +35,7 @@ type decoder struct {
 	pending headerBlock
 	hfd     *HeaderFieldDecoder
 	streams map[uint32]*stream
+	matcher *streamMatcher
 }
 
 func NewDecoder(st socket.Tuple, serverPort socket.Port, opts common.Options) protocol.Decoder {
@@ -106,6 +107,15 @@ func (d *decoder) Decode(r zerocopy.Reader, t time.Time) ([]*role.Object, error)
 			}
 			if obj := d.dispatch(f, t); obj != nil {
 				objs = append(objs, obj)
+			}
+			if f.kind == frameRSTStream && f.id != 0 && f.length == 4 && d.matcher != nil {
+				// Preserve wire order if a complete response and its reset
+				// arrived in the same TCP segment.
+				if len(objs) == 0 {
+					d.matcher.reset(f.id)
+				} else {
+					objs = append(objs, &role.Object{Obj: resetID(f.id)})
+				}
 			}
 			b = tail
 		}
