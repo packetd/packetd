@@ -129,8 +129,15 @@ func (d *decoder) control(offset int) error {
 }
 
 func (d *decoder) readHeader(offset int) error {
-	defer d.rbuf.Reset()
-	br := bufio.NewReaderSize(d.rbuf, d.rbuf.Len())
+	defer d.resetBuffer()
+	// The reader only sees a complete header. Body framing consumes the
+	// original TCP bytes separately and no returned object retains the reader.
+	if d.headers == nil {
+		d.headers = bufio.NewReaderSize(d.rbuf, min(d.rbuf.Len(), 4096))
+	} else {
+		d.headers.Reset(d.rbuf)
+	}
+	br := d.headers
 	if d.state == stateRequest {
 		req, err := http.ReadRequest(br)
 		if err != nil {

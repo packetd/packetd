@@ -14,6 +14,7 @@
 package phttp
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/json"
 	"strings"
@@ -40,6 +41,7 @@ type decoder struct {
 	fifo       *role.FIFOMatcher
 	state      state
 	rbuf       *bytes.Buffer
+	headers    *bufio.Reader
 	reqTime    time.Time
 	obj        *role.Object
 	remaining  int
@@ -75,7 +77,18 @@ func (d *decoder) BindMatcher(m role.Matcher) {
 func (d *decoder) Free() {
 	d.obj = nil
 	d.fifo = nil
+	d.headers = nil
+	d.resetBuffer()
 	bufpool.Release(d.rbuf)
+}
+
+func (d *decoder) resetBuffer() {
+	if d.rbuf.Cap() > 16<<10 {
+		// Do not keep an unusually large header on an idle connection.
+		*d.rbuf = bytes.Buffer{}
+		return
+	}
+	d.rbuf.Reset()
 }
 
 func (d *decoder) reset() {
@@ -84,7 +97,7 @@ func (d *decoder) reset() {
 	d.remaining = 0
 	d.drainBytes = 0
 	d.chunked = false
-	d.rbuf.Reset()
+	d.resetBuffer()
 	d.captureBody = false
 	d.bodyBuf.Reset()
 	d.bodyType = ""

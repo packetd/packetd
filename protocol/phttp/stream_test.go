@@ -28,6 +28,28 @@ import (
 	"github.com/packetd/packetd/internal/zerocopy"
 )
 
+func TestReusableReaderKeepsHeadersIndependent(t *testing.T) {
+	for _, largeFirst := range []bool{false, true} {
+		d := NewDecoder(socket.Tuple{}, 0, common.NewOptions()).(*decoder)
+		large := strings.Repeat("a", 32<<10)
+		for _, long := range []bool{largeFirst, !largeFirst, false} {
+			value := "b"
+			if long {
+				value = large
+			}
+			wire := "GET /one HTTP/1.1\r\nX-Test: " + value + "\r\n\r\nGET /two HTTP/1.1\r\nX-Test: two\r\n\r\n"
+			got, err := d.Decode(zerocopy.NewBuffer([]byte(wire)), time.Unix(1000, 0))
+			require.NoError(t, err)
+			require.Len(t, got, 2)
+			require.Equal(t, value, got[0].Obj.(*Request).Header.Get("X-Test"))
+			require.Equal(t, "two", got[1].Obj.(*Request).Header.Get("X-Test"))
+			require.LessOrEqual(t, d.headers.Size(), 4096)
+			require.LessOrEqual(t, d.rbuf.Cap(), 16<<10)
+		}
+		d.Free()
+	}
+}
+
 func TestHTTPFragmentation(t *testing.T) {
 	first := time.Unix(1000, 0)
 	last := first.Add(15 * time.Millisecond)
