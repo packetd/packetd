@@ -16,6 +16,7 @@ package metrics
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"net/http"
 
@@ -101,11 +102,11 @@ func (s *Sinker) Sink(data any) error {
 		logger.Warnf("failed to sink metrics, status_code: %d", rsp.StatusCode)
 	}
 
-	io.Copy(io.Discard, rsp.Body)
-	defer rsp.Body.Close()
-	return nil
+	_, readErr := io.Copy(io.Discard, rsp.Body)
+	return errors.Join(readErr, rsp.Body.Close())
 }
 
 func (s *Sinker) Close() {
 	s.cancel()
+	s.cli.CloseIdleConnections()
 }

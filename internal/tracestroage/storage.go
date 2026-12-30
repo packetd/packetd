@@ -15,6 +15,7 @@ package tracestroage
 
 import (
 	"context"
+	"sync"
 	"time"
 
 	"go.opentelemetry.io/collector/pdata/ptrace"
@@ -25,6 +26,10 @@ import (
 type Storage struct {
 	ctx    context.Context
 	cancel context.CancelFunc
+
+	mu       sync.RWMutex
+	finished bool
+	done     chan struct{}
 
 	out      chan ptrace.Traces
 	in       chan ptrace.Span
@@ -37,6 +42,7 @@ func New(batch int, interval time.Duration) *Storage {
 	s := &Storage{
 		ctx:      ctx,
 		cancel:   cancel,
+		done:     make(chan struct{}),
 		batch:    batch,
 		interval: interval,
 		in:       make(chan ptrace.Span, common.Concurrency()),
@@ -47,6 +53,11 @@ func New(batch int, interval time.Duration) *Storage {
 }
 
 func (s *Storage) Push(span ptrace.Span) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.finished || s.ctx.Err() != nil {
+		return
+	}
 	select {
 	case <-s.ctx.Done():
 		return
@@ -54,8 +65,20 @@ func (s *Storage) Push(span ptrace.Span) {
 	}
 }
 
+// Finish seals the input queue. The packer will flush the last partial batch.
+func (s *Storage) Finish() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.finished {
+		s.finished = true
+		close(s.in)
+	}
+}
+
+// Close also releases producers or a packer blocked by a slow collector.
 func (s *Storage) Close() {
 	s.cancel()
+	<-s.done
 }
 
 func (s *Storage) Pop() <-chan ptrace.Traces {
@@ -84,6 +107,8 @@ func (s *Storage) sendOut(data []ptrace.Span) {
 }
 
 func (s *Storage) pack() {
+	defer close(s.done)
+	defer close(s.out)
 	ticker := time.NewTicker(s.interval)
 	defer ticker.Stop()
 
@@ -93,7 +118,13 @@ func (s *Storage) pack() {
 		case <-s.ctx.Done():
 			return
 
-		case span := <-s.in:
+		case span, ok := <-s.in:
+			if !ok {
+				if len(data) > 0 {
+					s.sendOut(data)
+				}
+				return
+			}
 			data = append(data, span)
 			if len(data) >= s.batch {
 				s.sendOut(data)

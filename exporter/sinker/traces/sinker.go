@@ -16,6 +16,8 @@ package traces
 import (
 	"bytes"
 	"context"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
 
@@ -24,7 +26,6 @@ import (
 
 	"github.com/packetd/packetd/common"
 	"github.com/packetd/packetd/exporter"
-	"github.com/packetd/packetd/logger"
 )
 
 func init() {
@@ -95,14 +96,17 @@ func (s *Sinker) Sink(data any) error {
 		return err
 	}
 
-	if rsp.StatusCode >= 400 && rsp.StatusCode < 500 {
-		logger.Warnf("failed to sink traces, status_code: %d", rsp.StatusCode)
+	_, readErr := io.Copy(io.Discard, rsp.Body)
+	if err := errors.Join(readErr, rsp.Body.Close()); err != nil {
+		return err
 	}
-
-	io.Copy(io.Discard, rsp.Body)
-	return rsp.Body.Close()
+	if rsp.StatusCode < http.StatusOK || rsp.StatusCode >= http.StatusMultipleChoices {
+		return fmt.Errorf("OTLP export returned HTTP %d", rsp.StatusCode)
+	}
+	return nil
 }
 
 func (s *Sinker) Close() {
 	s.cancel()
+	s.cli.CloseIdleConnections()
 }

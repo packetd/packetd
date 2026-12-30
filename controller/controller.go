@@ -230,6 +230,7 @@ func (c *Controller) Reload(conf *confengine.Config) error {
 
 func (c *Controller) Stop() {
 	c.stop.Do(func() {
+		c.exp.BeginShutdown()
 		// 抓包回调全部退出后再关闭队列，等待已接收的记录写完。
 		c.snif.Close()
 		close(c.rtCh)

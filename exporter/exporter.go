@@ -15,6 +15,9 @@ package exporter
 
 import (
 	"context"
+	"errors"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/packetd/packetd/common"
@@ -29,6 +32,13 @@ type Exporter struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 	conf   Config
+
+	workers         sync.WaitGroup
+	shutdown        sync.Once
+	traceDrain      sync.Once
+	traceStop       sync.Once
+	traceTimer      *time.Timer
+	unexportedSpans atomic.Int64
 
 	metricsStorage *metricstorage.Storage
 	tracesStorage  *tracestroage.Storage
@@ -75,35 +85,24 @@ func New(conf *confengine.Config, metricsStorage *metricstorage.Storage) (*Expor
 		cancel:           cancel,
 		conf:             cfg,
 		metricsStorage:   metricsStorage,
-		tracesStorage:    tracestroage.New(cfg.Traces.Batch, cfg.Traces.Interval),
 		metricsSinker:    metricsSinker,
 		tracesSinker:     tracesSinker,
 		roundTripsSinker: roundTripsSinker,
+	}
+	if cfg.Traces.Enabled {
+		exp.tracesStorage = tracestroage.New(cfg.Traces.Batch, cfg.Traces.Interval)
 	}
 	return exp, nil
 }
 
 func (e *Exporter) Start() {
 	if e.conf.Traces.Enabled {
+		e.workers.Add(1)
 		go e.loopExportTraces()
 	}
 	if e.conf.Metrics.Enabled {
+		e.workers.Add(1)
 		go e.loopExportMetrics()
-	}
-}
-
-func (e *Exporter) Close() {
-	e.cancel()
-	e.tracesStorage.Close()
-
-	if e.conf.Metrics.Enabled {
-		e.metricsSinker.Close()
-	}
-	if e.conf.Traces.Enabled {
-		e.tracesSinker.Close()
-	}
-	if e.conf.RoundTrips.Enabled {
-		e.roundTripsSinker.Close()
 	}
 }
 
@@ -129,6 +128,7 @@ func (e *Exporter) Export(record *common.Record) {
 		if !ok {
 			return
 		}
+		e.unexportedSpans.Add(1)
 		e.tracesStorage.Push(data.Data)
 
 	case common.RecordRoundTrips:
@@ -140,14 +140,14 @@ func (e *Exporter) Export(record *common.Record) {
 		if !ok {
 			return
 		}
-		e.roundTripsSinker.Sink(data)
+		if err := e.roundTripsSinker.Sink(data); err != nil {
+			logger.Errorf("sink round trips failed: %v", err)
+		}
 	}
 }
 
 func (e *Exporter) loopExportMetrics() {
-	if !e.conf.Metrics.Enabled {
-		return
-	}
+	defer e.workers.Done()
 
 	ticker := time.NewTicker(e.conf.Metrics.Interval)
 	defer ticker.Stop()
@@ -166,19 +166,57 @@ func (e *Exporter) loopExportMetrics() {
 }
 
 func (e *Exporter) loopExportTraces() {
-	if !e.conf.Traces.Enabled {
-		return
-	}
-
-	for {
-		select {
-		case <-e.ctx.Done():
-			return
-
-		case traces := <-e.tracesStorage.Pop():
-			if err := e.tracesSinker.Sink(traces); err != nil {
+	defer e.workers.Done()
+	for traces := range e.tracesStorage.Pop() {
+		if err := e.tracesSinker.Sink(traces); err != nil {
+			if !errors.Is(err, context.Canceled) {
 				logger.Errorf("sink traces failed: %v", err)
 			}
+			continue
 		}
+		e.unexportedSpans.Add(-int64(traces.SpanCount()))
 	}
+}
+
+// BeginShutdown starts a single budget for outstanding and queued HTTP requests.
+// Arm it before stopping capture, which may already be blocked by the trace queue.
+func (e *Exporter) BeginShutdown() {
+	if e.tracesStorage != nil {
+		e.traceDrain.Do(func() {
+			e.traceTimer = time.AfterFunc(e.conf.Traces.Timeout, e.stopTraces)
+		})
+	}
+}
+
+func (e *Exporter) stopTraces() {
+	e.traceStop.Do(func() {
+		e.tracesStorage.Close()
+		e.tracesSinker.Close()
+	})
+}
+
+// Close runs after the producers have stopped. Local output always drains, even
+// when the time budget for flushing remote spans has already expired.
+func (e *Exporter) Close() {
+	e.shutdown.Do(func() {
+		e.BeginShutdown()
+		e.cancel()
+		if e.metricsSinker != nil {
+			e.metricsSinker.Close()
+		}
+		if e.roundTripsSinker != nil {
+			e.roundTripsSinker.Close()
+		}
+		if e.tracesStorage != nil {
+			e.tracesStorage.Finish()
+		}
+		e.workers.Wait()
+		if e.tracesStorage != nil {
+			e.traceTimer.Stop()
+			e.stopTraces()
+			if n := e.unexportedSpans.Load(); n > 0 {
+				logger.Warnf("trace spans not exported: %d", n)
+			}
+		}
+	})
 }

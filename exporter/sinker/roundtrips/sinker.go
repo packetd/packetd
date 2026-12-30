@@ -22,6 +22,7 @@ import (
 	"github.com/packetd/packetd/common"
 	"github.com/packetd/packetd/common/socket"
 	"github.com/packetd/packetd/exporter"
+	"github.com/packetd/packetd/logger"
 )
 
 func init() {
@@ -29,32 +30,25 @@ func init() {
 }
 
 type Sinker struct {
-	wc  io.WriteCloser
-	cfg *exporter.RoundTripsConfig
+	wc    io.Writer
+	owned io.Closer
 }
 
 func New(conf exporter.Config) (exporter.Sinker, error) {
 	cfg := &conf.RoundTrips
 	cfg.Validate()
 
-	var wr io.WriteCloser
-	switch {
-	case cfg.Console:
-		wr = os.Stdout
-	default:
-		wr = &lumberjack.Logger{
-			Filename:   cfg.Filename,
-			MaxSize:    cfg.MaxSize,
-			MaxBackups: cfg.MaxBackups,
-			MaxAge:     cfg.MaxAge,
-			LocalTime:  true,
-		}
+	if cfg.Console {
+		return &Sinker{wc: os.Stdout}, nil
 	}
-
-	return &Sinker{
-		wc:  wr,
-		cfg: cfg,
-	}, nil
+	wr := &lumberjack.Logger{
+		Filename:   cfg.Filename,
+		MaxSize:    cfg.MaxSize,
+		MaxBackups: cfg.MaxBackups,
+		MaxAge:     cfg.MaxAge,
+		LocalTime:  true,
+	}
+	return &Sinker{wc: wr, owned: wr}, nil
 }
 
 func (s *Sinker) Name() common.RecordType {
@@ -78,5 +72,9 @@ func (s *Sinker) Sink(data any) error {
 }
 
 func (s *Sinker) Close() {
-	s.wc.Close()
+	if s.owned != nil {
+		if err := s.owned.Close(); err != nil {
+			logger.Errorf("close roundtrip file: %v", err)
+		}
+	}
 }
