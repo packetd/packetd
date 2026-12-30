@@ -70,6 +70,10 @@ type frameReader struct {
 func (r *frameReader) skipPreface(b []byte) []byte {
 	for r.preface < len(connPreface) && len(b) != 0 {
 		if b[0] != connPreface[r.preface] {
+			// 从连接中途抓包时，帧长度也可能以 'P' 开头。仅完整匹配才跳过前言。
+			if r.preface > 0 {
+				b = append([]byte(connPreface[:r.preface]), b...)
+			}
 			r.preface = len(connPreface)
 			break
 		}

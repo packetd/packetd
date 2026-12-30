@@ -69,6 +69,19 @@ func TestFrameBufferLimits(t *testing.T) {
 	}
 }
 
+func TestPartialPrefaceMatchKeepsFrameLength(t *testing.T) {
+	// A capture can start with a large DATA frame whose length starts with 'P'.
+	d := NewDecoder(socket.Tuple{}, 0, common.NewOptions()).(*decoder)
+	defer d.Free()
+	for _, b := range [][]byte{{'P'}, {0, 1, frameData, 0, 0, 0, 0, 1, 0}} {
+		out, err := d.Decode(zerocopy.NewBuffer(b), startTime)
+		require.NoError(t, err)
+		require.Empty(t, out)
+	}
+	require.Equal(t, 0x500000, d.frames.remaining)
+	require.Zero(t, cap(d.frames.current.payload))
+}
+
 func TestStreamAndBlockCleanup(t *testing.T) {
 	d := NewDecoder(socket.Tuple{}, 0, common.NewOptions()).(*decoder)
 	defer d.Free()
