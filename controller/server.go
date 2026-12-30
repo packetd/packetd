@@ -14,6 +14,7 @@
 package controller
 
 import (
+	"context"
 	"net/http"
 	"strconv"
 	"time"
@@ -58,13 +59,13 @@ func (c *Controller) routeProtoMetrics(w http.ResponseWriter, r *http.Request) {
 func (c *Controller) routeLogger(w http.ResponseWriter, r *http.Request) {
 	level := r.FormValue("level")
 	logger.SetLoggerLevel(level)
-	w.Write([]byte(`{"status": "success"}`))
+	_, _ = w.Write([]byte(`{"status": "success"}`))
 }
 
 func (c *Controller) recordReload(w http.ResponseWriter, r *http.Request) {
 	if err := sigs.SelfReload(); err != nil {
 		w.WriteHeader(http.StatusInternalServerError)
-		w.Write([]byte(err.Error()))
+		_, _ = w.Write([]byte(err.Error()))
 		return
 	}
 }
@@ -87,17 +88,25 @@ func (c *Controller) routeWatch(w http.ResponseWriter, r *http.Request) {
 		timeout = time.Second * 5
 	}
 
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+	stop := context.AfterFunc(c.ctx, cancel)
+	defer stop()
 	queue := c.rtBus.Subscribe(10)
 	defer c.rtBus.Unsubscribe(queue)
 
 	for i := 0; i < maxMessage; i++ {
-		data, ok := queue.PopTimeout(timeout)
+		data, ok := queue.PopContext(ctx, timeout)
 		if !ok {
 			return
 		}
 
-		w.Write(data.([]byte))
-		w.Write([]byte{'\n'})
+		if _, err := w.Write(data.([]byte)); err != nil {
+			return
+		}
+		if _, err := w.Write([]byte{'\n'}); err != nil {
+			return
+		}
 		flusher.Flush()
 	}
 }

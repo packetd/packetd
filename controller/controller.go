@@ -251,31 +251,36 @@ func (c *Controller) Stop() {
 }
 
 func (c *Controller) autoReload() {
-	ticker := time.NewTimer(30 * time.Second)
+	poll := c.configPoller(sigs.SelfReload)
+	ticker := time.NewTicker(30 * time.Second)
 	defer ticker.Stop()
-
-	getModeTime := func() time.Time {
-		info, err := os.Stat(c.configPath)
-		if err != nil {
-			return time.Time{}
-		}
-		return info.ModTime()
-	}
-
-	updated := getModeTime()
 
 	for {
 		select {
 		case <-ticker.C:
-			t := getModeTime()
-			if t != updated {
-				_ = sigs.SelfReload()
-				updated = t
-			}
-
+			poll()
 		case <-c.ctx.Done():
 			return
 		}
+	}
+}
+
+func (c *Controller) configPoller(reload func() error) func() {
+	previous, _ := os.Stat(c.configPath)
+	return func() {
+		current, err := os.Stat(c.configPath)
+		if err != nil {
+			return
+		}
+		if previous != nil && os.SameFile(previous, current) &&
+			current.ModTime().Equal(previous.ModTime()) && current.Size() == previous.Size() {
+			return
+		}
+		if err := reload(); err != nil {
+			logger.Errorf("failed to request config reload: %v", err)
+			return
+		}
+		previous = current
 	}
 }
 
@@ -374,6 +379,9 @@ func (c *Controller) consumeRoundTrip(rt socket.RoundTrip) {
 }
 
 func (c *Controller) publish(record *common.Record) {
+	if c.rtBus.Num() == 0 {
+		return
+	}
 	switch record.RecordType {
 	case common.RecordRoundTrips:
 		data, ok := record.Data.(socket.RoundTrip)

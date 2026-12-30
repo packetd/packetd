@@ -30,6 +30,9 @@ type Queue interface {
 	// PopTimeout 从队列中弹出一个元素 操作会 block 直到有元素或者超时
 	PopTimeout(timeout time.Duration) (any, bool)
 
+	// PopContext 等待消息，调用方取消或超时时立即返回。
+	PopContext(ctx context.Context, timeout time.Duration) (any, bool)
+
 	// Push 推送一个元素至队列中
 	Push(data any)
 
@@ -60,11 +63,15 @@ func (ch *channel) ID() string {
 }
 
 func (ch *channel) PopTimeout(timeout time.Duration) (any, bool) {
-	if ch.closed.Load() {
+	return ch.PopContext(context.Background(), timeout)
+}
+
+func (ch *channel) PopContext(ctx context.Context, timeout time.Duration) (any, bool) {
+	if ch.closed.Load() || ctx.Err() != nil {
 		return nil, false
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
 	select {

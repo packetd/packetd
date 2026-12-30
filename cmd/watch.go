@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"html/template"
 	"os"
+	"os/signal"
 	"strconv"
 	"strings"
 
@@ -163,16 +164,17 @@ var watchCmd = &cobra.Command{
 
 		ctr, err := controller.New(cfg, "")
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "failed to create controller: %v\n"+
-				"Note: This operation may requires root privileges (try running with 'sudo')\n", err)
+			fmt.Fprintf(os.Stderr, "failed to create controller: %v\n", err)
 			os.Exit(1)
 		}
+		terminate := sigs.Terminate()
+		defer signal.Stop(terminate)
 		if err := ctr.Start(); err != nil {
 			fmt.Fprintf(os.Stderr, "failed to start controller: %v\n", err)
 			os.Exit(1)
 		}
 
-		<-sigs.Terminate()
+		<-terminate
 		ctr.Stop()
 	},
 	Example: "# packetd watch --proto 'http;80,8080' --proto 'dns;53;127.0.0.1' --ifaces any --console",

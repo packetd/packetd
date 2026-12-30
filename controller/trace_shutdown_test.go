@@ -117,6 +117,18 @@ func TestStopFlushesFinalTraceBatch(t *testing.T) {
 	require.Equal(t, []int{2, 2, 1}, sizes)
 }
 
+func TestStopUsesConfiguredDefaultsForPartialBatch(t *testing.T) {
+	var calls atomic.Int32
+	receiver := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+	}))
+	t.Cleanup(receiver.Close)
+	c, _ := traceController(t, receiver.URL, "")
+	c.rtCh <- traceCall(0)
+	c.Stop()
+	require.Equal(t, int32(1), calls.Load())
+}
+
 func TestStopBoundsTraceDrainAndPreservesLocalRecords(t *testing.T) {
 	var requests atomic.Int32
 	started := make(chan struct{})

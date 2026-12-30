@@ -16,6 +16,7 @@ package cmd
 import (
 	"fmt"
 	"os"
+	"os/signal"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -38,10 +39,12 @@ var agentCmd = &cobra.Command{
 
 		ctr, err := controller.New(cfg, configPath)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "failed to create controller: %v\n"+
-				"Note: This operation may requires root privileges (try running with 'sudo')", err)
+			fmt.Fprintf(os.Stderr, "failed to create controller: %v\n", err)
 			os.Exit(1)
 		}
+		terminate, reload := sigs.Terminate(), sigs.Reload()
+		defer signal.Stop(terminate)
+		defer signal.Stop(reload)
 		if err := ctr.Start(); err != nil {
 			fmt.Fprintf(os.Stderr, "failed to start controller: %v\n", err)
 			os.Exit(1)
@@ -50,11 +53,11 @@ var agentCmd = &cobra.Command{
 		var reloadTotal int
 		for {
 			select {
-			case <-sigs.Terminate():
+			case <-terminate:
 				ctr.Stop()
 				return
 
-			case <-sigs.Reload():
+			case <-reload:
 				reloadTotal++
 
 				// 需要重新加载配置文件 reload 失败则保持原配置运行
