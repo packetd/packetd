@@ -17,12 +17,16 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"sync"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
+	"go.opentelemetry.io/collector/pdata/ptrace"
 
 	"github.com/packetd/packetd/common"
+	"github.com/packetd/packetd/common/socket"
+	"github.com/packetd/packetd/internal/rescue"
 	"github.com/packetd/packetd/internal/tracestroage"
 	"github.com/packetd/packetd/logger"
 )
@@ -46,6 +50,8 @@ var (
 	traceAccepted    = traceExportSpans.WithLabelValues("accepted")
 	traceRejected    = traceExportSpans.WithLabelValues("rejected")
 	traceUnconfirmed = traceExportSpans.WithLabelValues("unconfirmed")
+	traceSampledOut  = promauto.NewCounter(prometheus.CounterOpts{Namespace: common.App, Name: "trace_export_sampled_out_spans_total", Help: "Trace candidates excluded by the configured sampling probability."})
+	traceBuildFailed = promauto.NewCounter(prometheus.CounterOpts{Namespace: common.App, Name: "trace_export_build_errors_total", Help: "Failed conversions before trace enqueue."})
 	traceDropped     = promauto.NewCounter(prometheus.CounterOpts{
 		Namespace:   common.App,
 		Name:        "trace_export_dropped_spans_total",
@@ -64,7 +70,7 @@ var (
 // Read channel depth at scrape time. Updating a gauge on every send and
 // receive adds contention, and concurrent updates can publish stale depths.
 func init() {
-	registerQueueGauge("size", "Spans waiting in trace input queues.", (*tracestroage.Storage).Size)
+	registerQueueGauge("size", "Trace input capacity in use, including reserved conversions in drop mode.", (*tracestroage.Storage).Size)
 	registerQueueGauge("capacity", "Trace input queue capacity in spans.", (*tracestroage.Storage).Capacity)
 }
 
@@ -79,6 +85,46 @@ func registerQueueGauge(name, help string, value func(*tracestroage.Storage) int
 		})
 		return float64(total)
 	})
+}
+
+func (e *Exporter) wantsTrace() bool {
+	if !e.conf.Traces.Enabled {
+		return false
+	}
+	rate := e.conf.Traces.SampleRate
+	if rate != nil && *rate < 1 && (*rate == 0 || rand.Float64() >= *rate) {
+		traceSampledOut.Inc()
+		return false
+	}
+	return true
+}
+
+// ExportTrace builds a span only after sampling and admission. Account before
+// enqueue since the worker can finish before PushLazy returns.
+func (e *Exporter) ExportTrace(rt socket.RoundTrip, converter common.SpanConverter) {
+	if !e.wantsTrace() {
+		return
+	}
+	e.pendingSpans.Add(1)
+	result := e.tracesStorage.PushLazy(func() (ptrace.Span, bool) {
+		// A broken converter must not suppress later processors or leak capacity.
+		defer rescue.HandleCrash()
+		return converter.Convert(rt), true
+	})
+	e.accountPush(result)
+}
+
+func (e *Exporter) accountPush(result tracestroage.PushResult) {
+	switch result {
+	case tracestroage.Full:
+		e.pendingSpans.Add(-1)
+		traceDropped.Inc()
+	case tracestroage.Skipped:
+		e.pendingSpans.Add(-1)
+		traceBuildFailed.Inc()
+	case tracestroage.Closed:
+		e.recordTraceResult(1, context.Canceled)
+	}
 }
 
 func (e *Exporter) recordTraceResult(n int64, err error) {

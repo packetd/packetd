@@ -125,23 +125,12 @@ func (e *Exporter) Export(record *common.Record) {
 		e.metricsStorage.Update(data.Data...)
 
 	case common.RecordTraces:
-		if !e.conf.Traces.Enabled {
-			return
-		}
-
 		data, ok := record.Data.(*common.TracesData)
-		if !ok {
+		if !ok || !e.wantsTrace() {
 			return
 		}
-		// Reserve before sending. The worker may finish before Push returns.
 		e.pendingSpans.Add(1)
-		switch e.tracesStorage.Push(data.Data) {
-		case tracestroage.Full:
-			e.pendingSpans.Add(-1)
-			traceDropped.Inc()
-		case tracestroage.Closed:
-			e.recordTraceResult(1, context.Canceled)
-		}
+		e.accountPush(e.tracesStorage.Push(data.Data))
 
 	case common.RecordRoundTrips:
 		if rt, ok := record.Data.(socket.RoundTrip); ok {
@@ -152,6 +141,16 @@ func (e *Exporter) Export(record *common.Record) {
 
 type jsonSink interface {
 	SinkJSON([]byte) error
+}
+
+// AcceptRoundTrip counts a local drop when there is already no space for
+// any line. Enqueue still checks both limits against the final encoded size.
+func (e *Exporter) AcceptRoundTrip() bool {
+	if e.roundTripsSinker == nil {
+		return false
+	}
+	gate, ok := e.roundTripsSinker.(interface{ DropIfFull() bool })
+	return !ok || !gate.DropIfFull()
 }
 
 func (e *Exporter) NeedsJSON() bool {

@@ -15,6 +15,7 @@ package pipeline
 
 import (
 	"github.com/packetd/packetd/common"
+	"github.com/packetd/packetd/common/socket"
 	"github.com/packetd/packetd/confengine"
 	"github.com/packetd/packetd/processor"
 )
@@ -48,10 +49,28 @@ func New(conf *confengine.Config) (*Pipeline, error) {
 }
 
 func (p *Pipeline) Range(src *common.Record, f func(dst *common.Record)) {
+	p.RangeWithTraces(src, f, nil)
+}
+
+type traceProcessor interface {
+	TraceConverter(socket.L7Proto) common.SpanConverter
+}
+
+// RangeWithTraces lets an exporter admit a supported trace before conversion.
+// Range and processors that emit ordinary records keep their eager contract.
+func (p *Pipeline) RangeWithTraces(src *common.Record, f func(*common.Record), trace func(socket.RoundTrip, common.SpanConverter)) {
 	for i := 0; i < len(p.configs); i++ {
 		for _, name := range p.configs[i].Processors {
 			ps, ok := p.psmgr.Get(name)
 			if !ok {
+				continue
+			}
+			if tp, ok := ps.(traceProcessor); ok && trace != nil {
+				if rt, ok := src.Data.(socket.RoundTrip); ok {
+					if converter := tp.TraceConverter(rt.Proto()); converter != nil {
+						trace(rt, converter)
+					}
+				}
 				continue
 			}
 			r, err := ps.Process(src)

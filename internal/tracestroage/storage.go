@@ -29,6 +29,7 @@ const (
 	Queued PushResult = iota
 	Full
 	Closed
+	Skipped
 )
 
 type Storage struct {
@@ -39,11 +40,13 @@ type Storage struct {
 	finished bool
 	done     chan struct{}
 
-	out        chan ptrace.Traces
-	in         chan ptrace.Span
-	batch      int
-	interval   time.Duration
-	dropNewest bool
+	out      chan ptrace.Traces
+	in       chan ptrace.Span
+	batch    int
+	interval time.Duration
+	// Each token represents one conversion in progress or span waiting in the input queue.
+	// Blocking queues need no reservation channel.
+	slots chan struct{}
 }
 
 func New(batch int, interval time.Duration) *Storage {
@@ -57,35 +60,74 @@ func NewQueue(batch int, interval time.Duration, capacity int, dropNewest bool) 
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &Storage{
-		ctx:        ctx,
-		cancel:     cancel,
-		done:       make(chan struct{}),
-		batch:      batch,
-		interval:   interval,
-		in:         make(chan ptrace.Span, capacity),
-		dropNewest: dropNewest,
-		out:        make(chan ptrace.Traces, 1),
+		ctx:      ctx,
+		cancel:   cancel,
+		done:     make(chan struct{}),
+		batch:    batch,
+		interval: interval,
+		in:       make(chan ptrace.Span, capacity),
+		out:      make(chan ptrace.Traces, 1),
+	}
+	if dropNewest {
+		s.slots = make(chan struct{}, capacity)
 	}
 	go s.pack()
 	return s
 }
 
-func (s *Storage) Size() int     { return len(s.in) }
+func (s *Storage) Size() int {
+	if s.slots != nil {
+		return len(s.slots)
+	}
+	return len(s.in)
+}
+
 func (s *Storage) Capacity() int { return cap(s.in) }
 
 func (s *Storage) Push(span ptrace.Span) PushResult {
+	if s.slots == nil {
+		return s.enqueue(span)
+	}
+	return s.PushLazy(func() (ptrace.Span, bool) { return span, true })
+}
+
+// PushLazy builds in the caller, outside all queue locks. Reserve real
+// capacity before conversion in drop mode. The packer returns the credit
+// on receive. An aborted build, panic or concurrent shutdown returns it here.
+func (s *Storage) PushLazy(build func() (ptrace.Span, bool)) PushResult {
+	s.mu.RLock()
+	closed := s.finished || s.ctx.Err() != nil
+	s.mu.RUnlock()
+	if closed {
+		return Closed
+	}
+	committed := false
+	if s.slots != nil {
+		select {
+		case s.slots <- struct{}{}:
+		default:
+			return Full
+		}
+		defer func() {
+			if !committed {
+				<-s.slots
+			}
+		}()
+	}
+	span, ok := build()
+	if !ok {
+		return Skipped
+	}
+	result := s.enqueue(span)
+	committed = result == Queued
+	return result
+}
+
+func (s *Storage) enqueue(span ptrace.Span) PushResult {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	if s.finished || s.ctx.Err() != nil {
 		return Closed
-	}
-	if s.dropNewest {
-		select {
-		case s.in <- span:
-			return Queued
-		default:
-			return Full
-		}
 	}
 	select {
 	case <-s.ctx.Done():
@@ -154,6 +196,9 @@ func (s *Storage) pack() {
 					s.sendOut(data)
 				}
 				return
+			}
+			if s.slots != nil {
+				<-s.slots
 			}
 			data = append(data, span)
 			if len(data) >= s.batch {

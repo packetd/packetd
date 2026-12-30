@@ -16,6 +16,7 @@ package roundtrips
 import (
 	"io"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/packetd/packetd/exporter"
@@ -33,6 +34,7 @@ type outputQueue struct {
 	space  *sync.Cond
 	wake   chan struct{}
 	done   chan struct{}
+	full   atomic.Bool
 	closed bool
 	flush  bool
 
@@ -83,6 +85,9 @@ func (q *outputQueue) enqueue(line []byte) error {
 	q.lines[(q.head+q.count)%len(q.lines)] = queuedLine{data: line, at: time.Now()}
 	q.count++
 	q.bytes += len(line)
+	if q.drop && (q.count == len(q.lines) || q.bytes == q.limit) {
+		q.full.Store(true)
+	}
 	if q.count == 1 || q.count == q.batchSize || q.bytes >= q.batchBytes {
 		q.notify()
 	}
@@ -120,6 +125,9 @@ func (q *outputQueue) take(buf []byte) (data []byte, n int) {
 		if len(data) >= q.batchBytes {
 			break
 		}
+	}
+	if q.drop {
+		q.full.Store(false)
 	}
 	q.flush = false
 	q.space.Broadcast()

@@ -374,38 +374,40 @@ func (c *Controller) consumeRoundTrip(rt socket.RoundTrip) {
 	defer rescue.HandleCrash()
 	handledRoundtrips.Inc()
 	record := common.NewRecord(common.RecordRoundTrips, rt)
-	line, err := c.publish(record)
-	if err == nil {
-		c.exp.ExportRoundTrip(rt, line)
-	} else {
-		encodingErrors.Inc()
-	}
-	c.pl.Range(record, func(dst *common.Record) {
-		c.exp.Export(dst)
-	})
+	c.publish(record)
+	c.pl.RangeWithTraces(record, c.exp.Export, c.exp.ExportTrace)
 }
 
-func (c *Controller) publish(record *common.Record) ([]byte, error) {
-	watch := c.rtBus.Num() != 0
-	if !watch && (c.exp == nil || !c.exp.NeedsJSON()) {
-		return nil, nil
-	}
+func (c *Controller) publish(record *common.Record) {
 	rt, ok := record.Data.(socket.RoundTrip)
 	if !ok {
-		return nil, nil
+		return
 	}
-	b, err := socket.JSONMarshalRoundTrip(rt)
-	if err != nil {
-		return nil, err
+	watch := c.rtBus.Num() != 0
+	local := c.exp != nil && c.exp.AcceptRoundTrip()
+	if !watch && !local {
+		return
 	}
-	line := append(b, '\n')
-	if !watch {
-		return line, nil
+
+	var line []byte
+	if watch || c.exp.NeedsJSON() {
+		b, err := socket.JSONMarshalRoundTrip(rt)
+		if err != nil {
+			encodingErrors.Inc()
+			return
+		}
+		if local {
+			line = append(b, '\n')
+			// Watch writes its own delimiter. Limit capacity to avoid sharing it.
+			b = line[:len(b):len(b)]
+		}
+		if watch {
+			if n := c.rtBus.Publish(b); n > 0 {
+				watchDropped.Add(float64(n))
+			}
+		}
 	}
-	// Watch writes its own delimiter. Cap the view so neither consumer
-	// can overwrite the other consumer's bytes by appending to it.
-	if n := c.rtBus.Publish(line[:len(b):len(b)]); n > 0 {
-		watchDropped.Add(float64(n))
+	if local {
+		c.exp.ExportRoundTrip(rt, line)
 	}
-	return line, nil
 }

@@ -15,6 +15,7 @@ package exporter
 
 import (
 	"errors"
+	"math"
 	"net/url"
 	"time"
 )
@@ -38,6 +39,7 @@ type TracesConfig struct {
 	Header          map[string]string `config:"header"`
 	Interval        time.Duration     `config:"interval"`
 	Timeout         time.Duration     `config:"timeout"`
+	SampleRate      *float64          `config:"sampleRate"`
 	MaxRetries      int               `config:"maxRetries"`
 	QueueSize       int               `config:"queueSize"`
 	QueueFullPolicy string            `config:"queueFullPolicy"`
@@ -47,6 +49,9 @@ func (tc *TracesConfig) Validate() error {
 	endpoint, err := url.Parse(tc.Endpoint)
 	if err != nil || (tc.Enabled && (endpoint.Hostname() == "" || (endpoint.Scheme != "http" && endpoint.Scheme != "https"))) {
 		return errors.New("exporter.traces.endpoint must be an absolute HTTP or HTTPS URL")
+	}
+	if r := tc.SampleRate; r != nil && (math.IsNaN(*r) || *r < 0 || *r > 1) {
+		return errors.New("exporter.traces.sampleRate must be between 0 and 1")
 	}
 	if tc.MaxRetries < 0 || tc.MaxRetries > 5 {
 		return errors.New("exporter.traces.maxRetries must be between 0 and 5")

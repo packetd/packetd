@@ -300,6 +300,10 @@ exporter.traces:
   # endpoint 上报地址 如 'http://localhost:4318/v1/traces'
   endpoint: http://localhost:4318/v1/traces
 
+  # 每个可转换的请求独立采样，范围 0 到 1，默认 1 表示全量。
+  # 只影响 Trace，不改变本地输出和指标。
+  sampleRate: 1
+
   # Default: 100
   # batch 批量上报 span 数量
   batch: 100

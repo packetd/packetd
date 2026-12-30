@@ -110,6 +110,27 @@ func TestOutputQueueLimits(t *testing.T) {
 	}
 }
 
+func TestOnlyDropModeSkipsEncodingWhenCompletelyFull(t *testing.T) {
+	for _, policy := range []string{"block", "drop_newest"} {
+		s, w, release := pausedSink(t, exporter.RoundTripsConfig{QueueSize: 1, BatchSize: 1, QueueFullPolicy: policy})
+		require.False(t, s.DropIfFull())
+		require.NoError(t, s.SinkJSON([]byte("0\n")))
+		waitForWrite(t, w)
+		require.NoError(t, s.SinkJSON([]byte("1\n")))
+		before := outputCounts(t)
+		require.Equal(t, policy == "drop_newest", s.DropIfFull())
+		release()
+		s.Close()
+		require.False(t, s.DropIfFull())
+		delta := outputCounts(t)["queue_full"] - before["queue_full"]
+		if policy == "block" {
+			require.Zero(t, delta)
+		} else {
+			require.Equal(t, 1.0, delta)
+		}
+	}
+}
+
 func TestBlockingQueueRecoveryAndClose(t *testing.T) {
 	for _, stop := range []bool{false, true} {
 		s, w, release := pausedSink(t, exporter.RoundTripsConfig{QueueSize: 1, BatchSize: 1})

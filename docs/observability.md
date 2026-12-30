@@ -244,10 +244,12 @@ Traces 遵守 OpenTelemetry 定义规范，其 SpanID/TraceID 为随机值。每
 
 ### OTLP 队列与背压
 
+`exporter.traces.sampleRate` 按可转换的请求独立随机采样，范围 0 至 1。默认 1 保留全部，0 跳过全部，0.1 长期平均保留约 10%。不按 Trace ID 关联采样，可能只看到一条调用链中的部分请求。仅影响 Span，文件、订阅和协议指标仍处理所有已配对记录。未启用 Trace 或协议没有转换器时不会计为采样跳过。
+
 `exporter.traces.queueSize` 以 Span 为单位，可设为 0 至 1048576。默认 0 使用 `2 × runtime.NumCPU()`。容量只限制输入缓冲区，不含正在组装、排队导出和发送中的批次，也不限制单条 Span 的字节数。可从峰值每秒 Span 数乘以期望吸收的短暂阻塞秒数估算，再核对进程内存。
 
 - 默认 `queueFullPolicy: block` 在输入队列满时等待。接收端长时间不可用会使处理请求的工作协程等待，可能引起抓包丢失。
-- 可容忍 Trace 缺失的吞吐优先场景可设为 `drop_newest`。队列满时只丢弃新到达的 Span，保留已排队的 Span，接收端恢复后继续发送。队列丢弃、接收端拒绝和抓包丢失分别计数。
+- 可容忍 Trace 缺失的吞吐优先场景可设为 `drop_newest`。通过采样后先预留一个输入名额，满时跳过新记录的 Span 构造，保留原有积压。转换结束前该名额也计入容量。失败或取消会归还名额，接收端恢复后继续发送。队列丢弃、接收端拒绝和抓包丢失分别计数。
 
 使用进程端点 `/metrics` 查看以下指标。三种 Span 结果从进程启动时就以零值提供。协议指标仍由 `/protocol/metrics` 提供。
 
@@ -258,12 +260,14 @@ Traces 遵守 OpenTelemetry 定义规范，其 SpanID/TraceID 为随机值。每
 | `packetd_trace_export_spans_total{result="unconfirmed"}` | 最终没有有效成功回执的 Span 数，包括请求失败、响应无效及停机未送出的记录 |
 | `packetd_trace_export_retries_total` | 实际额外发送的请求次数，按批次计数 |
 | `packetd_trace_export_warnings_total` | 零拒收且带警告的回执次数 |
-| `packetd_trace_export_queue_size` | 抓取时等候打包的 Span 数 |
+| `packetd_trace_export_sampled_out_spans_total` | 按采样配置跳过的候选 Span 数 |
+| `packetd_trace_export_build_errors_total` | 转换失败且未入队的记录数 |
+| `packetd_trace_export_queue_size` | 在输入队列中等待的 Span 数，丢新模式包含正在转换的预留名额 |
 | `packetd_trace_export_queue_capacity` | 已开启的输入缓冲区总容量 |
 | `packetd_trace_export_dropped_spans_total{reason="queue_full"}` | 启用 drop_newest 后因队列满而未入队的 Span 数 |
 | `packetd_trace_export_duration_seconds` | 每批发送耗时直方图，含重试和退避，不含排队时间 |
 
-每条 Span 只计入一个最终结果或一次主动丢弃。发送 5 条，首次收到 503，重试后收到 `rejected_spans=1`，最终计入接收 4 条、拒收 1 条、重试 1 次。接收端的确认只覆盖当前一跳。进程退出前若有拒收或未确认的 Span，日志会记录汇总数。
+停止输入并完成排空后，受支持的候选数应等于采样跳过、转换失败、满队列丢弃、确认接收、明确拒收和未确认之和。发送 5 条，首次收到 503，重试后收到 `rejected_spans=1`，最终计入接收 4 条、拒收 1 条、重试 1 次。接收端的确认只覆盖当前一跳。进程退出前若有拒收或未确认的 Span，日志会记录汇总数。
 
 ### AMQP
 

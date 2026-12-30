@@ -65,6 +65,14 @@ func newSink(cfg exporter.RoundTripsConfig, w io.Writer, owned io.Closer) *Sinke
 
 func (s *Sinker) Name() common.RecordType { return common.RecordRoundTrips }
 
+func (s *Sinker) DropIfFull() bool {
+	if s.queue != nil && s.queue.full.Load() {
+		dropped.Inc()
+		return true
+	}
+	return false
+}
+
 func (s *Sinker) Sink(data any) error {
 	rt, ok := data.(socket.RoundTrip)
 	if !ok {

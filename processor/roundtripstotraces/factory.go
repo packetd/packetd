@@ -14,8 +14,6 @@
 package roundtripstotraces
 
 import (
-	"go.opentelemetry.io/collector/pdata/ptrace"
-
 	"github.com/packetd/packetd/common"
 	"github.com/packetd/packetd/common/socket"
 	"github.com/packetd/packetd/processor"
@@ -29,7 +27,7 @@ func init() {
 
 type converter interface {
 	Proto() socket.L7Proto
-	Convert(rt socket.RoundTrip) ptrace.Span
+	common.SpanConverter
 }
 
 var converters = map[socket.L7Proto]converter{}
@@ -48,10 +46,14 @@ func (f *Factory) Name() string {
 	return Name
 }
 
+func (f *Factory) TraceConverter(proto socket.L7Proto) common.SpanConverter {
+	return converters[proto]
+}
+
 func (f *Factory) Process(record *common.Record) (*common.Record, error) {
 	rt := record.Data.(socket.RoundTrip)
-	impl, ok := converters[rt.Proto()]
-	if !ok {
+	impl := f.TraceConverter(rt.Proto())
+	if impl == nil {
 		return nil, nil
 	}
 

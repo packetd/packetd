@@ -72,6 +72,16 @@ func TestWatchSharesImmutableJSONWithFile(t *testing.T) {
 	}
 }
 
+func TestWatchOmitsFileDelimiter(t *testing.T) {
+	c := &Controller{rtBus: pubsub.New(), exp: &exporter.Exporter{}, pl: &pipeline.Pipeline{}}
+	q := c.rtBus.Subscribe(1)
+	defer c.rtBus.Unsubscribe(q)
+	c.consumeRoundTrip(numberedCall(7))
+	b, ok := q.PopTimeout(time.Second)
+	require.True(t, ok)
+	require.NotContains(t, string(b.([]byte)), "\n")
+}
+
 func TestNoSubscribersOrFileSkipsJSON(t *testing.T) {
 	c := &Controller{rtBus: pubsub.New(), exp: &exporter.Exporter{}, pl: &pipeline.Pipeline{}}
 	rt := &observedCall{}
