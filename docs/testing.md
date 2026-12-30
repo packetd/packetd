@@ -106,7 +106,7 @@ gRPC 样本有 64 个服务，每个服务分别收到 HTTP/RPC 状态 200/0、2
 ## 工作流与产物
 
 `ci/**` 分支推送可以在 fork 中一次触发全部工作流。普通 PR 针对 master，发布演练可手动触发。
-定时和手动入口需要默认分支已包含相应工作流。新分支验证使用 push。测试权限为只读，只有版本标签推送后的发布作业获得写权限。
+定时和手动入口需要默认分支已包含相应工作流。新分支验证使用 push。构建和测试使用只读权限。仅独立的 CodeQL 上传任务申请安全报告写权限，只有版本标签推送后的发布任务申请仓库内容写权限。
 
 - CI 上传覆盖率，增量 lint 和安全检查在普通分支推送时对比与 origin/master 的共同祖先，PR 与 master 推送使用上述事件基线。Integration 运行回放、反例和 Linux 网卡测试。
 - Compatibility 运行原生回放和 Docker 启动、组件及漏洞检查。Robustness 在定时运行中延长 Fuzz 和资源检查时长，失败时保存 Fuzz 样本。
@@ -129,4 +129,10 @@ Security 每天下载一次 [Go 漏洞库快照](https://go.dev/doc/security/vul
 
 Compatibility 在 Docker 启动检查后按镜像 ID 运行 Trivy，另有每日镜像检查。本机可使用 Trivy 0.77.0 执行 `bash tests/scan-image.sh packetd:local`。查看 `image-audit` 中的完整 JSON 和 `policy.json`。缺少 Debian、libpcap 或 Go 清单，以及有可用修复版本的 HIGH、CRITICAL 记录均使检查失败。无可用修复的记录单列，维护者应根据上游状态复核影响并在有修复时更新。组件匹配和 Go 可达符号命中含义不同。
 
-Release 对四个归档独立核验文件名、SHA256、成员类型、平台、CGO、编译器、提交和版本，随后对解包文件运行二进制扫描。将四个平台的 archive 产物解压到同一目录，在对应提交运行 `bash tests/verify-release.sh dist`。检查报告见 `release-audit`。版本标签还会在发布前独立检查镜像，镜像只在当前任务内使用。
+Release 对四个归档独立核验文件名、SHA256、成员类型、平台、CGO、编译器、提交和版本，随后对解包文件运行二进制扫描。本机安装和工作流一致的 Trivy 与 govulncheck。将四个平台的 archive 产物解压到同一目录，在对应提交运行 `bash tests/verify-release.sh dist`。检查报告见 `release-audit`。版本标签还会在发布前独立检查镜像，镜像只在当前任务内使用。
+
+### 依赖、SBOM 与静态分析
+
+- [Dependabot](../.github/dependabot.yml) 每周检查 Go、GitHub Actions 和 Dockerfile。按生态合并补丁更新，主版本单独评审。更新编译器时同步核对 go.mod 的 toolchain、.github/go-version 和 Dockerfile。fork 需要默认分支包含配置，并[显式开启版本更新](https://docs.github.com/en/code-security/how-tos/secure-your-supply-chain/secure-your-dependencies/configure-version-updates#enabling-version-updates-on-forks)。安全更新开关独立于版本更新。
+- Release 为每个归档生成一份 `*.cdx.json`。Trivy 在隔离目录中使用 rootfs 模式读取可执行文件，核对 Go 内嵌模块、标准库和编译器版本，记录二进制 SHA256、目标平台、提交和版本。四份 CycloneDX 清单和四个归档共同纳入 `SHA256SUMS`，在真实标签发布时一并上传。镜像清单包含 Debian 和 libpcap，随 `image-audit` 留存。
+- Security 每次推送、PR 和手动执行均检查 Go 公告与 CodeQL，定时分别为每天与每周。CodeQL 重新构建包含 CGO 和 libpcap 的 Go 程序，保留 `codeql-go` SARIF。分析失败、报告无效或安全评分达到 7 均阻断，不自动豁免历史高风险发现。依赖升级机器人和来自其他 fork 的 PR 保留只读报告，其他受信事件由单独任务上传并等待 GitHub 处理完成。

@@ -15,7 +15,7 @@ source tests/go-scan.sh
   echo "head=$sha"
   date -u '+scanned=%Y-%m-%dT%H:%M:%SZ'
 } > "$out/metadata.txt"
-python3 tests/release.py "$dist" "$work" "$version" "$sha"
+python3 -B tests/release.py "$dist" "$work" "$version" "$sha"
 prepare_database
 failed=0
 for target in linux-amd64 linux-arm64 darwin-amd64 darwin-arm64; do
@@ -28,4 +28,4 @@ for target in linux-amd64 linux-arm64 darwin-amd64 darwin-arm64; do
 done
 cat "$out/metadata.txt" | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
 test "$failed" = 0
-(cd "$dist" && shasum -a 256 packetd-*.tar.gz > SHA256SUMS)
+(cd "$dist" && shasum -a 256 packetd-*.tar.gz packetd-*.cdx.json > SHA256SUMS)

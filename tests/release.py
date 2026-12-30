@@ -6,6 +6,8 @@ import sys
 import tarfile
 from pathlib import Path
 
+from sbom import binary_sbom
+
 TARGETS = ("linux-amd64", "linux-arm64", "darwin-amd64", "darwin-arm64")
 
 
@@ -15,11 +17,13 @@ def unpack(archive, destination):
         raise ValueError(f"incorrect checksum or filename for {archive.name}")
     with tarfile.open(archive, "r:gz") as f:
         entries = f.getmembers()
-        if len(entries) != 1 or entries[0].name != "packetd" or not entries[0].isfile():
+        if (len(entries) != 1 or entries[0].name != "packetd" or not entries[0].isfile()
+                or not entries[0].mode & 0o111):
             raise ValueError(f"unexpected archive contents in {archive.name}")
         destination.parent.mkdir()
         with destination.open("xb") as out:
             shutil.copyfileobj(f.extractfile(entries[0]), out)
+        destination.chmod(0o700)
 
 
 def check_build(info, target, go_version, commit, version):
@@ -46,6 +50,7 @@ def verify(dist, work, version, commit):
         info = subprocess.check_output(["go", "version", "-m", binary], text=True)
         (dist / "release-audit" / f"{target}.build").write_text(info)
         check_build(info, target, go_version, commit, version)
+        binary_sbom(binary, dist / f"packetd-{version}-{target}.cdx.json", info, target, commit, version)
         print(f"{target}: verified archive, Go {go_version}, {commit}")
 
 

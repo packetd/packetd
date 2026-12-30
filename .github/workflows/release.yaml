@@ -58,6 +58,7 @@ jobs:
           merge-multiple: true
           path: dist
       - uses: ./.github/actions/setup
+      - run: bash tests/install-ci-tool.sh trivy
       - name: Scan the four packaged binaries against a single Go database snapshot
         run: |
           go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
@@ -77,6 +78,7 @@ jobs:
           name: verified-release
           path: |
             dist/*.tar.gz
+            dist/*.cdx.json
             dist/SHA256SUMS
           if-no-files-found: error
 
@@ -95,4 +97,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           sha256sum -c SHA256SUMS
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes *.tar.gz SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes *.tar.gz *.cdx.json SHA256SUMS

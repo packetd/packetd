@@ -10,8 +10,36 @@ import zipfile
 from pathlib import Path
 from unittest.mock import patch
 
+import codeql
 import release
+import sbom
 import vulndb
+
+
+class SecurityTest(unittest.TestCase):
+    def test_go_toolchain_alignment(self):
+        version = Path(".github/go-version").read_text().strip()
+        self.assertIn(f"toolchain go{version}", Path("go.mod").read_text().splitlines())
+        builder = Path("Dockerfile").read_text().splitlines()[0]
+        self.assertTrue(builder.startswith(f"FROM golang:{version}-"))
+        self.assertRegex(builder, r"@sha256:[0-9a-f]{64} AS build$")
+
+    def test_codeql_policy(self):
+        rule = {"id": "go/example", "properties": {"security-severity": "7.0"}}
+        run = {"tool": {"driver": {"name": "CodeQL"}, "extensions": [{"rules": [rule]}]},
+               "results": [], "invocations": [{"executionSuccessful": True}]}
+        data = {"version": "2.1.0", "runs": [run]}
+        self.assertEqual(codeql.findings(data), (0, set()))
+        run["results"].append({"ruleId": "go/example"})
+        self.assertEqual(codeql.findings(data), (1, {"go/example"}))
+        rule["properties"]["security-severity"] = "6.9"
+        self.assertEqual(codeql.findings(data), (1, set()))
+        run["invocations"][0]["executionSuccessful"] = False
+        with self.assertRaises(ValueError):
+            codeql.findings(data)
+        data["runs"].clear()
+        with self.assertRaises(ValueError):
+            codeql.findings(data)
 
 
 class ReleaseTest(unittest.TestCase):
@@ -26,6 +54,7 @@ class ReleaseTest(unittest.TestCase):
                     for name in members:
                         entry = tarfile.TarInfo(name)
                         entry.size = 1
+                        entry.mode = 0o755
                         tar.addfile(entry, io.BytesIO(b"x"))
                 checksum = root / "one.tar.gz.sha256"
                 checksum.write_text(hashlib.sha256(archive.read_bytes()).hexdigest() + "  one.tar.gz\n")
@@ -64,6 +93,16 @@ build	-ldflags="-X github.com/packetd/packetd/common.buildHash=abc -X github.com
                 db.writestr("index/db.json", '{"modified":"2025-01-01T00:00:00Z"}')
             with self.assertRaisesRegex(ValueError, "differs"):
                 vulndb.snapshot(root)
+
+    def test_missing_inventory(self):
+        with self.assertRaisesRegex(ValueError, "inventory"):
+            sbom.inventory({"bomFormat": "CycloneDX", "specVersion": "1.7", "components": []})
+        info = "packetd: go1.27.5\n\tdep\texample.org/test\tv1.1.0"
+        packages = {("stdlib", "v1.27.5"), ("example.org/test", "v1.0.0")}
+        with self.assertRaisesRegex(ValueError, "dependencies"):
+            sbom.check_modules(info, packages)
+        packages.add(("example.org/test", "v1.1.0"))
+        sbom.check_modules(info, packages)
 
     def test_image_coverage_and_fix_status(self):
         report = {"Metadata": {"ImageID": "abc", "OS": {"Family": "debian"}}, "Results": [
