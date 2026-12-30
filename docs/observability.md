@@ -47,7 +47,7 @@ type Response struct {
 
 * AMQP: [amqp.json](./roundtrips/amqp.json)
 * DNS: [dns.json](./roundtrips/dns.json)
-* gGRC: [grpc.json](./roundtrips/grpc.json)
+* gRPC [grpc.json](./roundtrips/grpc.json)
 * HTTP: [http.json](./roundtrips/http.json)
 * HTTP2: [http2.json](./roundtrips/http2.json)
 * Kafka: [kafka.json](./roundtrips/kafka.json)
@@ -94,6 +94,9 @@ Metrics:
 - grpc_response_body_bytes
 
 Labels: `service` `status_code`
+
+`Response.Status` 保留 HTTP 状态。`Response.GRPCStatusCode`、`status_code` 标签和 `rpc.grpc.status_code` 使用 gRPC 状态。
+例如 HTTP 200 配合 `grpc-status=7` 表示权限被拒绝，Span 标记为错误。缺少状态时按 [gRPC 的 HTTP 映射规则](https://github.com/grpc/grpc/blob/master/doc/http-grpc-status-mapping.md) 处理，HTTP 200 对应 UNKNOWN（2）。
 
 ### HTTP
 
@@ -217,6 +220,7 @@ Span Attributes:
 - rpc.method
 - rpc.service
 - rpc.grpc.status_code
+- http.response.status_code
 - rpc.request.size
 - rpc.response.size
 - server.address

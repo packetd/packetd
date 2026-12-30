@@ -30,7 +30,11 @@
     "Port": 8085,
     "Proto": "gRPC",
     "Status": "200",
+    "GRPCStatusCode": 0,
     "Metadata": {
+      "Grpc-Status": [
+        "0"
+      ],
       "Content-Type": [
         "application/grpc"
       ]

@@ -1,19 +1,22 @@
 # 本机与 GitHub Actions 验证
 
-从仓库根目录运行。使用 Go 1.24、CGO、C 编译器、Python 3 和 libpcap 开发头文件。
+从仓库根目录运行。使用 Go 1.24、CGO、C 编译器、Python 3、jq 和 libpcap 开发头文件。
+原生 CI 和镜像构建都核对[编译器版本](../.github/go-version)。本机可用 `GOTOOLCHAIN=go1.24.13` 复现。
 Ubuntu 安装 `libpcap-dev`，macOS 使用 Command Line Tools 的 SDK。
 测试中的 PCAP、HTTP 和 RPC 内容均为合成数据，不需要生产抓包文件或远程 Collector。
 
 | 命令 | 检查内容 |
 | --- | --- |
 | `make verify` | 单元测试、文档、示例配置、离线回放、依赖完整性和空白错误 |
+| `make test-ci` | 用临时 Git 仓库检查事件基线，模拟同一提交出现新公告 |
+| `make image IMAGE=packetd:local` | 在本机构建镜像，写入当前 Git SHA 并核对 Go 版本 |
 | `make test-race` | 全部 Go 包的竞态测试。外部抓包进程另行运行 |
 | `make test-replay` | 构建 CLI、生成临时 Ethernet PCAP、执行 watch、对照 JSON |
 | `make test-e2e` 或 `make test-observability` | 启动 agent、回环收发、核对 JSON、指标和 Protobuf Span |
 | `make test-fuzz FUZZ_TIME=30s` | HTTP、HTTP/2、HTTP/2 分片、DNS，每个目标各执行指定时长 |
 | `make test-stability STRESS_TIME=1m` | 反复创建、解码及释放，检查 GC 后堆、协程数及 Linux FD 数 |
 | `make benchmark BENCH_COUNT=6` | 当前工作区的冷启动、连接复用、HPACK 和多流配对基准 |
-| `make benchmark-compare BENCH_BASE=origin/master` | 同一份基准交替测量两个版本，生成 benchstat 报告并检查分配回退 |
+| `make benchmark-compare BENCH_BASE=origin/master` | 同一份基准交替测量两个版本，检查分配和重复出现的耗时回退 |
 | `make verify-docs` | 加载参考 YAML、校验 RoundTrip 示例结构和 Markdown 相对链接 |
 
 ## 集成测试
@@ -31,42 +34,51 @@ sudo setcap -r ./packetd
 在有 BPF 读取权限的 macOS 上直接执行 `make test-e2e`。
 服务端、客户端和 OTLP 接收端都在本机。测试使用 HTTP、HTTP/2、gRPC、Redis 和 DNS 的线格式样本，
 不依赖真实 SDK。按协议和服务端口核对 JSON、请求数、耗时与双向字节数直方图、Span 耗时和大小，额外验证 HTTP 的状态和 traceparent 关联。
+每个协议只产生一次调用，指标必须具有完全匹配的标签和唯一的序列。进程退出后再次核对记录总数。
 只运行 `go test ./...` 时，未设置环境变量的外部进程测试会跳过。
 
 [Linux 抓包测试](../sniffer/libpcap/pcap_linux_test.go) 单独验证 `lo` 和 `any`。在空过滤器、端口过滤器及两种重载方向下，每个回环数据报都应只收到一次。
 [Integration 工作流](../.github/workflows/integration.yaml) 在仅启用回环设备的网络命名空间中执行这一组测试。
 本机复现时可直接使用其中的 `unshare --net` 步骤，将 `RUNNER_TEMP` 指向临时目录。测试进程以普通用户运行，只给测试二进制授予 `CAP_NET_RAW`，并显式设置 `PACKETD_LOOPBACK_TEST=1`。
 
-离线回放把 HTTP/2 和 gRPC 的请求、响应切成每段 5 字节。GET 和 204 直接在 HEADERS 结束。
-gRPC 响应先发 DATA，再用 HEADERS 和 CONTINUATION 发送只有 grpc-status 的尾部字段。
-回放和回环都检查流 ID、初始响应元数据及双向帧总字节数。
+离线回放把 HTTP、Redis、HTTP/2 和 gRPC 两个方向的 TCP 数据切成每段 5 字节。DNS 保留 UDP 数据报边界。
+等文件读完、进程排空并退出后，逐条核对数量、采集时间戳和耗时。相同时间戳表示零耗时，时间倒序的记录无效。
+HTTP/2 的 GET 和 204 直接在 HEADERS 结束。gRPC 在 HTTP 200 和 DATA 之后用 HEADERS 和 CONTINUATION 发送 `grpc-status=7` 和消息。
+回放和回环都检查流 ID、初始元数据、RPC 状态和双向帧总字节数。回环还要求指标和 Span 反映 RPC 错误。
 [分片模糊测试](../tests/quality/fragments_test.go) 还会独立改变 HPACK 头块和 TCP 的切点，
 检查后续流能否读取首个流建立的动态表。
 
 [流结束测试](../tests/quality/stream_end_test.go) 覆盖请求 DATA 发完前收到 HTTP 413 或 gRPC Trailers-Only 的情况。
-请求和响应按流 ID 双向配对，允许从大流 ID 开始抓包。每个连接最多保留 100 个等待配对的流，达到上限后新流会淘汰最小的待配对流 ID。
+请求和响应按流 ID 双向配对，允许从大流 ID 开始抓包。每个连接最多保留 100 个等待配对的流，达到上限后淘汰最早进入等待的流。
+[重置测试](../protocol/phttp2/reset_test.go) 检查双向取消、提前返回、同一分段内的响应和重置、跨方向重置时的 HPACK 索引，以及后续长请求能否正常匹配。
 
 HTTP/2 解码器按连接方向维护 HPACK 动态表。单个头部帧的载荷与拼接后的压缩头块分别限制为 64 KiB。
 超限或头块中断时，解码器丢弃受影响的流并重置该方向的动态表。后续引用旧索引的头块可能暂时无法解码。
 DATA 帧只计入传输大小，不保存业务正文。请求时间取初始帧首字节的到达时间，响应时间取结束帧最后一个字节的到达时间。
 
+HTTP/1.1 与 Redis 对同一连接采用有序配对，最多保留 1024 个请求。超出容量后，丢弃最早的请求，并跳过对应的响应，避免后续请求错配。
 [DNS 测试](../protocol/pdns/datagram_length_test.go) 在回答、授权和附加区分别改变资源记录长度，再用同一解码器读取正常报文。
+DNS 每个连接保留至多 64 个候选查询，在一分钟的采集时间内按 ID、操作码、问题名、类型和类匹配。无问题段的响应只接受唯一候选。
 [控制器停机测试](../controller/shutdown_test.go) 在记录入队后立即停机，逐行检查 JSON 是否完整且唯一，并检查连接池和管理端口是否释放。
-这两组测试都包含在 `go test -race ./...` 中。
+[追踪停机测试](../controller/trace_shutdown_test.go) 验证健康接收端能收到最后一批。停机时未完成和排队中的 OTLP 请求共用一个导出超时预算，超时后记录未发送的 Span 数，不能保证远端全部接收。
+[路由测试](../controller/portpools_routing_test.go) 覆盖 TCP 与 UDP 同端口、不同主机和无效重载。主机名在加载时解析，重载失败保留原路由。
+以上测试都包含在 `go test -race ./...` 中。
 
 ## 协议性能对照
 
 - [单向解码](../tests/quality/decoder_benchmark_test.go) 覆盖复用解码器的 HTTP、DNS、Redis、MySQL、PostgreSQL、MongoDB、Kafka 和 AMQP。原有的 HTTP、DNS 和 HTTP/2 冷启动基准仍包含创建和释放成本。
 - [HTTP/2 解码](../tests/quality/http2_benchmark_test.go) 分别测量动态表索引、字面量、宽头部和跨段的 16 KiB DATA。
 - [双向配对](../tests/quality/roundtrip_benchmark_test.go) 覆盖 HTTP/2、gRPC 的单次调用和 100 个在途请求逆序返回。每次检查两端流 ID、方法或服务名、状态、内容类型和帧总长度。逆序场景每个 op 为 100 笔，单笔耗时看 `ns/call`，分配量按 `calls/op` 换算。
+- [流表压力](../tests/quality/pressure_benchmark_test.go) 先预热至容量上限，再测量单向请求、未完成请求、服务端和客户端取消、提前响应后重置。
 
 [对照脚本](../tests/benchmark.sh) 在临时目录解包基线，分别预编译相同的测试文件，再交替执行两个二进制。
 默认每个版本测量 10 轮，每项每轮 200 ms。通过 `BENCH_COUNT` 和 `BENCH_TIME` 调整。固定 GOMAXPROCS=1、GOGC=100，关闭 PGO。
 本机没有 benchstat 时，脚本会安装固定版本到临时目录。原始样本、版本信息、分配检查结果和统计摘要写入 `dist/benchmark/`，可用 `BENCH_OUT` 指定其他目录。
 
-PR 使用与目标分支的共同祖先。分支推送优先使用本次推送前的提交，若无有效祖先则回退到与 origin/master 的共同祖先。
-基线等于 HEAD 时对比父提交。[分配检查](../tests/benchcheck/main.go) 要求两侧场景和样本数一致。
-任一场景的 B/op 或 allocs/op 中位数增加超过 10% 会失败。耗时和吞吐量只供评审，不按共享机器的波动阻断合并。
+[基线选择](../tests/ci-base.sh) 对 PR 使用合并检出中的目标分支 SHA。master 推送必须提供有效且不同的前序祖先，否则明确失败。
+其他分支的基准优先使用推送前的祖先提交。首次推送、手动运行和本机默认使用与 origin/master 的共同祖先，若与 HEAD 相同则使用父提交。无法得到独立基线时终止检查。
+[回退检查](../tests/benchcheck/main.go) 要求两侧场景和样本数一致。任一场景的 B/op 或 allocs/op 中位数增加超过 10% 会失败。
+至少测量 5 轮时，如果 ns/op 中位数增加超过 30%，且至少 80% 的配对轮次都超过这一幅度，检查也会失败。较小差异和吞吐量看 benchstat 报告。
 这些基准覆盖协议解码和配对，不包含网卡抓包或外部导出。
 
 ## 新增协议或复现回归
@@ -82,8 +94,17 @@ PR 使用与目标分支的共同祖先。分支推送优先使用本次推送�
 `ci/**` 分支推送可以在 fork 中一次触发全部工作流。普通 PR 针对 master，发布演练可手动触发。
 定时和手动入口需要默认分支已包含相应工作流。新分支验证使用 push。测试权限为只读，只有版本标签推送后的发布作业获得写权限。
 
-- CI 上传覆盖率，增量 lint 以目标分支为基线。Integration 运行回放、反例和 Linux 网卡测试。
+- CI 上传覆盖率，增量 lint 和安全检查在普通分支推送时对比与 origin/master 的共同祖先，PR 与 master 推送使用上述事件基线。Integration 运行回放、反例和 Linux 网卡测试。
 - Compatibility 运行原生回放和 Docker 启动检查。Robustness 在定时运行中延长 Fuzz 和资源检查时长，失败时保存 Fuzz 样本。
 - Benchmark 在同一 Runner 上做协议性能对照。报告和原始样本通过 benchmark artifact 下载，检查失败时也保留已生成的文件。
 - Security 用 actionlint 检查工作流，并列出 govulncheck 检出的可达公告。新增公告导致失败，已有公告仍保留在报告中。
 - Release 在四个平台构建、解包、运行和验证校验和，下载 verified-release 后可用 `sha256sum -c SHA256SUMS` 核验。分支推送及手动运行均跳过发布。只有推送与 VERSION 一致的版本标签才创建 GitHub Release。
+
+### 定时扫描与镜像复现
+
+定时安全扫描和 master 手动扫描使用[历史公告清单](../.github/govulncheck-baseline.ids)，防止新公告在两次实时扫描中同时出现而漏报。
+初始清单来自 2026-12-30 对 `0152f84` 的检查，工具为 Go 1.24.13 和 govulncheck v1.1.4。清单只记录历史可达 ID，不代表风险已被接受。
+审查 `vulnerability-report` 中的 `head.json`、`new.ids` 和 `metadata.txt`，修复后移除不再可达的 ID。要更新清单时，在变更说明中记录检查日期、原因和处理决定，单独复核差异。
+
+运行 `make image IMAGE=packetd:local`，再用 `docker run --rm packetd:local version` 检查 GitHash。
+直接使用 Docker 时需传入 `--build-arg COMMIT="$(git rev-parse HEAD)"`。更新 Go 时同步修改版本文件和 Dockerfile 的官方镜像版本与多架构摘要，运行原生及容器检查。
