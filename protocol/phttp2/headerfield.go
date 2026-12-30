@@ -167,6 +167,11 @@ func NewHeaderFieldDecoder(trailerKeys ...string) *HeaderFieldDecoder {
 //
 // 调用方必须保证传入完整的 Header 数据包 否则解析会出错
 func (hfd *HeaderFieldDecoder) Decode(b []byte) *HeaderFields {
+	fields, _ := hfd.decode(b)
+	return fields
+}
+
+func (hfd *HeaderFieldDecoder) decode(b []byte) (*HeaderFields, bool) {
 	var err error
 	buf := b
 
@@ -178,7 +183,7 @@ func (hfd *HeaderFieldDecoder) Decode(b []byte) *HeaderFields {
 		field.Reset()
 		buf, err = hfd.decoder.Next(field, buf)
 		if err != nil {
-			break // 一旦出现未找到的 header 则退出
+			return headerFields, false
 		}
 
 		if field.Key() == "" {
@@ -189,11 +194,15 @@ func (hfd *HeaderFieldDecoder) Decode(b []byte) *HeaderFields {
 			Value: field.Value(),
 		})
 	}
-	return headerFields
+	return headerFields, true
+}
+
+func (hfd *HeaderFieldDecoder) reset() {
+	hfd.decoder.Reset()
 }
 
 // Release 释放 *Hpack 资源
 func (hfd *HeaderFieldDecoder) Release() {
-	hfd.decoder.Reset()
+	hfd.reset()
 	fasthttp2.ReleaseHPACK(hfd.decoder)
 }

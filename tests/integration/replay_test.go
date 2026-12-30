@@ -86,6 +86,12 @@ func assertCalls(t *testing.T, path string, cases []exchange) {
 	for _, r := range rows {
 		proto := r["Proto"].(string)
 		require.Contains(t, want, proto)
+		for _, c := range cases {
+			if c.protocol == proto && (proto == "http2" || proto == "grpc") {
+				require.Equal(t, float64(len(c.request)), r["Request"].(map[string]any)["Size"])
+				require.Equal(t, float64(len(c.response)), r["Response"].(map[string]any)["Size"])
+			}
+		}
 		for key, value := range want[proto] {
 			var actual any = map[string]any(r)
 			for _, k := range strings.Split(key, ".") {

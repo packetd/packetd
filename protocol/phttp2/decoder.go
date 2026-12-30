@@ -14,82 +14,45 @@
 package phttp2
 
 import (
-	"bytes"
-	"encoding/binary"
 	"math"
 	"time"
 
-	"github.com/pkg/errors"
-
 	"github.com/packetd/packetd/common"
 	"github.com/packetd/packetd/common/socket"
-	"github.com/packetd/packetd/internal/bufpool"
 	"github.com/packetd/packetd/internal/zerocopy"
 	"github.com/packetd/packetd/protocol"
 	"github.com/packetd/packetd/protocol/role"
 )
 
-func newError(format string, args ...any) error {
-	format = "http2/decoder: " + format
-	return errors.Errorf(format, args...)
-}
+const OptTrailerKeys = "trailerKeys"
 
-var (
-	errInvalidBytes    = newError("invalid bytes")
-	errDecodeHeader    = newError("decode Header failed")
-	errSkipConnPreface = newError("skip connection preface")
-)
-
-var connPreface = []byte("HTTP/2.0\r\n\r\nSM\r\n\r\n")
-
-const (
-	// maxPayloadSize HTTP2 帧最大 payload 大小
-	maxPayloadSize = 0xFFFFFF
-
-	// headerMask HTTP2 header 掩码
-	headerMask = 0x7fffffff
-)
-
-// state 记录着 decoder 的处理状态
-type state int
-
-const (
-	// stateDecodeHeader 处于解析 header 状态
-	stateDecodeHeader state = iota
-
-	// stateDecodePayload 处于解析 Payload 状态
-	stateDecodePayload
-)
-
-const (
-	OptTrailerKeys = "trailerKeys"
-)
-
-// decoder HTTP/2 协议解析器
-//
-// decoder 利用支持单链接多 Stream 的协议数据解析 内部维护了 Stream 池
-// decoder 负责正确地将数据包拆分并提交至 streamDecoder 做进一步解析
+// decoder 管理同一 TCP 方向的帧边界、HPACK 动态表和多路复用的流。
 type decoder struct {
-	t0         time.Time
 	st         socket.TupleRaw
 	serverPort socket.Port
 
-	rbuf    *bytes.Buffer
-	hfd     *HeaderFieldDecoder
-	streams map[uint32]*streamDecoder
-
-	prevData    *streamData // 上一轮解析的状态
-	tail        []byte      // 尾部数据拼接 仅允许拼接一次 避免上一轮切割了部分数据
-	partial     uint8       // 标记上一轮的 header 是否待拼接
-	maxStreamID uint32      // 记录当前链接最大的 streamID
+	frames      frameReader
+	pending     headerBlock
+	hfd         *HeaderFieldDecoder
+	streams     map[uint32]*stream
+	maxStreamID uint32
 }
 
-// Free 释放持有的资源
-func (d *decoder) Free() {
-	bufpool.Release(d.rbuf)
-	for _, stream := range d.streams {
-		stream.Free()
+func NewDecoder(st socket.Tuple, serverPort socket.Port, opts common.Options) protocol.Decoder {
+	trailerKeys, _ := opts.GetStringSlice(OptTrailerKeys)
+	return &decoder{
+		st:         st.ToRaw(),
+		serverPort: serverPort,
+		hfd:        NewHeaderFieldDecoder(trailerKeys...),
+		streams:    make(map[uint32]*stream),
 	}
+}
+
+func (d *decoder) Free() {
+	if d.hfd != nil {
+		d.hfd.Release()
+	}
+	*d = decoder{}
 }
 
 // Decode 从 zerocopy.Reader 解析 HTTP/2 二进制帧数据流 构建完整 RoundTrip
@@ -122,9 +85,8 @@ func (d *decoder) Free() {
 // | ◄───────── RST_STREAM[S3] ───────────| 服务端终止 S3
 // |                                      |
 //
-// 从 HTTP2 Connection 的视角来看 每个 stream 初始化为两个不同的 streamDecoder
-// 分别负责 HTTP2/request 和 HTTP2/response 的解析 如果解析成功后会向上层提交一个 *roundtrip.Object
-// 上层拿到 *roundtrip.Object 会进行请求的配对 成功则代表成功捕获到一次 HTTP2 请求
+// 每个 TCP 连接的两个方向分别使用独立的 decoder。
+// 上层按流 ID 配对两个方向的 *role.Object。
 //
 // # Decoder 无法很好地测量流式通信 即建长链后一直处于数据的传输状态 由于客户端一直处于被动接收
 // 数据的状态 所以无法确定 `请求发起的时间`
@@ -133,199 +95,90 @@ func (d *decoder) Free() {
 // Request.Time 从发送的第一个数据包开始计时
 // Response.Time 从接收的最后一个数据包停止计时
 func (d *decoder) Decode(r zerocopy.Reader, t time.Time) ([]*role.Object, error) {
-	d.t0 = t
-
-	b, err := r.Read(common.ReadWriteBlockSize)
-	if err != nil {
-		return nil, nil
-	}
-	defer d.rbuf.Reset()
-
-	var cut bool // 标识上一轮是否是待拼接数据
 	var objs []*role.Object
-	for len(b) > 0 {
-		// 如果已经出现过两次拼接 返回解析错误
-		if d.partial > 1 {
-			return nil, errInvalidBytes
-		}
-
-		// 如果上一轮待拼接的数据 则追加在开头
-		// 使用 buffer 避免重复分配内存
-		if d.partial == 1 {
-			d.rbuf.Write(d.tail)
-			d.rbuf.Write(b)
-			b = d.rbuf.Bytes()
-		}
-
-		data := &streamData{}
-
-		// 正常从 header 开始解析
-		if d.prevData.lackN == 0 {
-			cut = false
-			data, err = d.decodeHeader(b)
-			if err != nil {
-				// 仅有一次拼接机会
-				if d.partial == 1 {
-					return nil, nil
-				}
-				return nil, err
+	for {
+		b, err := r.Read(common.ReadWriteBlockSize)
+		n := len(b)
+		b = d.frames.skipPreface(b)
+		for len(b) > 0 {
+			f, tail, complete := d.frames.next(b, t)
+			if !complete {
+				break
 			}
+			if obj := d.dispatch(f, t); obj != nil {
+				objs = append(objs, obj)
+			}
+			b = tail
+		}
+		if err != nil || n < common.ReadWriteBlockSize {
+			return objs, nil
+		}
+	}
+}
+
+func (d *decoder) dispatch(f frame, t time.Time) *role.Object {
+	// 一个方向最多有一个未结束的头块，后续帧必须是同一流的 CONTINUATION。
+	if d.pending.id != 0 && (f.kind != frameContinuation || f.id != d.pending.id) {
+		d.discardBlock(d.pending.id)
+	}
+	if f.id == 0 {
+		return nil
+	}
+	if f.invalid || f.kind == frameRSTStream {
+		if f.invalid && f.kind != frameData {
+			d.discardBlock(f.id)
 		} else {
-			// 如果上一轮解析中数据还没读取完毕
-			cut = true
-			data.id = d.prevData.id
-
-			// 如果此时的 buf 的内容要大于上一轮未消费的部分
-			// 仅消费所需的部分
-			if uint32(len(b)) >= d.prevData.lackN {
-				data.data = b[:d.prevData.lackN]
-				data.lackN = 0
-				data.tail = b[d.prevData.lackN:]
-			} else {
-				// 否则标记为已完全消费
-				data.data = b
-				data.lackN = d.prevData.lackN - uint32(len(b))
-				data.tail = nil
-			}
+			delete(d.streams, f.id)
 		}
-
-		// 状态重置
-		d.partial = 0
-		d.prevData.id = data.id
-		d.prevData.lackN = data.lackN
-
-		b = data.tail
-
-		sd := d.getOrCreateStream(data.id)
-		obj, err := sd.Decode(cut, data.data, t)
-		if err != nil {
-			data = &streamData{} // 避免数据乱流 重置状态
-			continue
+		return nil
+	}
+	if f.kind == frameContinuation && d.pending.id == 0 {
+		return nil
+	}
+	if f.id > d.maxStreamID {
+		// 与原解析器相同，忽略异常跳变的流 ID，防止乱流占用流池。
+		if f.id-d.maxStreamID > MaxConcurrentStreams*2 {
+			return nil
 		}
-
-		if obj == nil {
-			continue
-		}
-		objs = append(objs, obj)
-
-		if sd.End() {
-			d.deleteStream(sd.id)
-		}
+		d.maxStreamID = f.id
 	}
 
-	return objs, nil
+	s := d.streams[f.id]
+	if s == nil {
+		switch f.kind {
+		case frameHeaders, framePushPromise, framePriority, frameWindowUpdate:
+			s = d.newStream(f.id)
+		default:
+			return nil
+		}
+	}
+	s.size += headerLength + f.length
+	switch f.kind {
+	case frameHeaders, framePushPromise, frameContinuation:
+		if !d.readHeaders(s, f) {
+			return nil
+		}
+	case frameData:
+		if f.flags&flagEndStream == 0 {
+			return nil
+		}
+	default:
+		return nil
+	}
+	delete(d.streams, f.id)
+	return d.archive(f.id, s, t)
 }
 
-func NewDecoder(st socket.Tuple, serverPort socket.Port, opts common.Options) protocol.Decoder {
-	trailerKeys, _ := opts.GetStringSlice(OptTrailerKeys)
-	return &decoder{
-		st:         st.ToRaw(),
-		serverPort: serverPort,
-		hfd:        NewHeaderFieldDecoder(trailerKeys...),
-		rbuf:       bufpool.Acquire(),
-		prevData:   &streamData{},
-		streams:    make(map[uint32]*streamDecoder),
-	}
-}
-
-func (d *decoder) getOrCreateStream(id uint32) *streamDecoder {
-	if sd, ok := d.streams[id]; ok {
-		return sd
-	}
-
-	// stream 清理机制
-	// 清理 id 最小的 stream 避免 streamid 未正常结束导致泄漏
+func (d *decoder) newStream(id uint32) *stream {
+	// 流未正常结束时优先清理最早的流。
 	if len(d.streams) >= MaxConcurrentStreams {
-		minV := uint32(math.MaxUint32)
+		oldest := uint32(math.MaxUint32)
 		for sid := range d.streams {
-			if sid <= 0 {
-				continue
-			}
-			if minV > sid {
-				minV = sid
-			}
+			oldest = min(oldest, sid)
 		}
-
-		if sd, ok := d.streams[minV]; ok {
-			sd.Free() // 释放资源再删除
-			delete(d.streams, minV)
-		}
+		delete(d.streams, oldest)
 	}
-
-	sd := newStreamDecoder(id, d.st, d.serverPort, d.hfd)
-	d.streams[id] = sd
-	return sd
-}
-
-func (d *decoder) deleteStream(id uint32) {
-	if sd, ok := d.streams[id]; ok {
-		sd.Free() // 删除流之前需要释放资源
-		delete(d.streams, id)
-	}
-}
-
-type streamData struct {
-	id    uint32
-	data  []byte
-	tail  []byte
-	lackN uint32
-}
-
-// decodeHeader decoder 主要负责读取 HTTP2 中的 Header 并进行 streams 的分发
-func (d *decoder) decodeHeader(b []byte) (*streamData, error) {
-	// HTTP/2 在建链的时候会先发送 Connection Preface 数据包用于确认双方都支持 HTTP/2 协议
-	// 此数据包明文传输
-	if bytes.HasSuffix(b, connPreface) {
-		return nil, errSkipConnPreface
-	}
-
-	// header 长度不足则 Clone 传入字节 留着下一轮拼接至头部解析
-	if len(b) < headerLength {
-		d.partial++
-		d.tail = bytes.Clone(b) // 必须拷贝内存
-		return nil, errDecodeHeader
-	}
-
-	// 前 3 个字节为 Header Length 即 24 位无符号整数
-	// 这里使用 uint32 存储
-	payloadLen := uint32(b[0])<<16 | uint32(b[1])<<8 | uint32(b[2])
-	if payloadLen > maxPayloadSize {
-		d.partial++ // 连续两次则上层需要判为异常
-		return nil, errDecodeHeader
-	}
-
-	var data []byte
-	var tail []byte
-	var lackN uint32
-
-	total := headerLength + payloadLen // 计算总长度
-	// 此时的 b 长度大于总长度
-	// 则表示在本轮解析内可以读取到完整的数据包
-	// tail 是剩余未读取的数据 留给下一轮解析
-	if uint32(len(b)) >= total {
-		data = b[:total]
-		tail = b[total:]
-	} else {
-		// 不能读取完整的数据包 记录还差多少字节
-		data = b
-		lackN = total - uint32(len(b))
-	}
-
-	streamID := binary.BigEndian.Uint32(b[5:9]) & headerMask
-
-	// 防御机制
-	// 正常情况下请求的 StreamID 应该是单调递增的 Step 为 2
-	// 不会突然新增一个大于之前非常多的 StreamID 此时大概率是流乱序了
-	if d.maxStreamID < streamID {
-		if streamID > d.maxStreamID+MaxConcurrentStreams*2 {
-			return nil, errDecodeHeader
-		}
-		d.maxStreamID = streamID
-	}
-	return &streamData{
-		id:    streamID,
-		data:  data,
-		tail:  tail,
-		lackN: lackN,
-	}, nil
+	s := &stream{}
+	d.streams[id] = s
+	return s
 }

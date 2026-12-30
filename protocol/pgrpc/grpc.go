@@ -14,6 +14,7 @@
 package pgrpc
 
 import (
+	"maps"
 	"net/http"
 	"strings"
 	"time"
@@ -40,6 +41,10 @@ const (
 
 // NewConnPool 创建 GRPC 协议连接池
 func NewConnPool(opts common.Options) protocol.ConnPool {
+	// 各连接可能并行创建解码器，避免写入调用方共享的配置。
+	decoderOpts := common.NewOptions()
+	maps.Copy(decoderOpts, opts)
+	decoderOpts.Merge(phttp2.OptTrailerKeys, []string{trailersGrpcStatus, trailersGrpcMessage})
 	return protocol.NewL7TCPConnPool(
 		func() role.Matcher {
 			return role.NewListMatcher(phttp2.MaxConcurrentStreams, func(req, rsp *role.Object) bool {
@@ -53,8 +58,7 @@ func NewConnPool(opts common.Options) protocol.ConnPool {
 			}
 		},
 		func(st socket.Tuple, serverPort socket.Port) protocol.Decoder {
-			opts.Merge(phttp2.OptTrailerKeys, []string{trailersGrpcStatus, trailersGrpcMessage})
-			return phttp2.NewDecoder(st, serverPort, opts)
+			return phttp2.NewDecoder(st, serverPort, decoderOpts)
 		},
 	)
 }

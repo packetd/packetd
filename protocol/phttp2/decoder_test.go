@@ -331,9 +331,7 @@ func TestDecoderDecode(t *testing.T) {
 			var lst []*role.Object
 			for _, chunk := range tt.input {
 				objs, err := dec.Decode(zerocopy.NewBuffer(chunk), t0)
-				if err != nil {
-					break
-				}
+				assert.NoError(t, err)
 				if objs != nil {
 					lst = append(lst, objs...)
 				}

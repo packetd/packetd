@@ -17,12 +17,9 @@ import (
 	"bytes"
 	"net/http"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
-
-	"github.com/packetd/packetd/common/socket"
-	"github.com/packetd/packetd/protocol/role"
+	"github.com/stretchr/testify/require"
 )
 
 const (
@@ -138,7 +135,7 @@ func TestStreamDecoderRequest(t *testing.T) {
 		{
 			name: "DataPadded",
 			input: [][]byte{
-				buildFrame(clientStreamID, frameHeaders, flagEndHeaders|flagEndStream,
+				buildFrame(clientStreamID, frameHeaders, flagEndHeaders,
 					buildHeadersFramePayload(false, 0, map[string]string{
 						":method":    "GET",
 						":scheme":    "https",
@@ -166,7 +163,7 @@ func TestStreamDecoderRequest(t *testing.T) {
 		{
 			name: "Priority",
 			input: [][]byte{
-				buildFrame(clientStreamID, frameHeaders, flagEndHeaders|flagEndStream|flagPriority,
+				buildFrame(clientStreamID, frameHeaders, flagEndHeaders|flagPriority,
 					buildHeadersFramePayload(true, 0, map[string]string{
 						":method":    "POST",
 						":scheme":    "http",
@@ -335,21 +332,11 @@ func TestStreamDecoderRequest(t *testing.T) {
 		},
 	}
 
-	var st socket.TupleRaw
-	var t0 time.Time
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			sd := newStreamDecoder(1, st, 0, NewHeaderFieldDecoder())
-			defer sd.Free()
-
-			var got *role.Object
-			var err error
-			for _, chunk := range tt.input {
-				got, err = sd.Decode(false, chunk, t0)
-			}
-
-			assert.NoError(t, err)
-			obj := got.Obj.(*Request)
+			got := decodeParts(t, false, tt.input...)
+			require.Len(t, got, 1)
+			obj := got[0].Obj.(*Request)
 
 			assert.Equal(t, tt.request.Method, obj.Method)
 			assert.Equal(t, tt.request.Path, obj.Path)
@@ -473,7 +460,7 @@ func TestStreamDecoderResponse(t *testing.T) {
 		{
 			name: "ErrorResponse",
 			input: [][]byte{
-				buildFrame(serverStreamID, frameHeaders, flagEndHeaders|flagEndStream,
+				buildFrame(serverStreamID, frameHeaders, flagEndHeaders,
 					buildHeadersFramePayload(false, 0, map[string]string{
 						":status": "500",
 						"x-error": "Internal Server Error",
@@ -546,21 +533,11 @@ func TestStreamDecoderResponse(t *testing.T) {
 		},
 	}
 
-	var st socket.TupleRaw
-	var t0 time.Time
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			sd := newStreamDecoder(2, st, 8080, NewHeaderFieldDecoder(tt.trailerKeys...))
-			defer sd.Free()
-
-			var got *role.Object
-			var err error
-			for _, chunk := range tt.input {
-				got, err = sd.Decode(false, chunk, t0)
-			}
-
-			assert.NoError(t, err)
-			obj := got.Obj.(*Response)
+			got := decodeWithTrailers(t, true, tt.trailerKeys, tt.input...)
+			require.Len(t, got, 1)
+			obj := got[0].Obj.(*Response)
 
 			assert.Equal(t, tt.response.Status, obj.Status)
 			assert.Equal(t, tt.response.Size, obj.Size)
@@ -629,18 +606,9 @@ func TestStreamDecoderFailed(t *testing.T) {
 		},
 	}
 
-	var st socket.TupleRaw
-	var t0 time.Time
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			sd := newStreamDecoder(1, st, 0, NewHeaderFieldDecoder())
-			defer sd.Free()
-
-			var objs *role.Object
-			for _, chunk := range tt.input {
-				objs, _ = sd.Decode(false, chunk, t0)
-			}
-			assert.Nil(t, objs)
+			assert.Empty(t, decodeParts(t, false, tt.input...))
 		})
 	}
 }

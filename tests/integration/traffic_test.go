@@ -22,15 +22,41 @@ type exchange struct {
 	request, response []byte
 }
 
-func headers(t *testing.T, fields ...string) []byte {
-	var block, wire bytes.Buffer
+func headerBlock(t *testing.T, fields ...string) []byte {
+	t.Helper()
+	var block bytes.Buffer
 	enc := hpack.NewEncoder(&block)
 	for i := 0; i < len(fields); i += 2 {
 		require.NoError(t, enc.WriteField(hpack.HeaderField{Name: fields[i], Value: fields[i+1]}))
 	}
+	return block.Bytes()
+}
+
+func headersOnly(t *testing.T, fields ...string) []byte {
+	t.Helper()
+	var wire bytes.Buffer
 	f := http2.NewFramer(&wire, nil)
-	require.NoError(t, f.WriteHeaders(http2.HeadersFrameParam{StreamID: 1, EndHeaders: true, EndStream: false, BlockFragment: block.Bytes()}))
-	require.NoError(t, f.WriteData(1, true, []byte{0, 0, 0, 0, 0}))
+	require.NoError(t, f.WriteHeaders(http2.HeadersFrameParam{StreamID: 1, EndHeaders: true, EndStream: true, BlockFragment: headerBlock(t, fields...)}))
+	return wire.Bytes()
+}
+
+func grpcFrames(t *testing.T, response bool) []byte {
+	t.Helper()
+	fields := []string{":method", "POST", ":scheme", "http", ":authority", "demo.test", ":path", "/demo.Health/Check", "te", "trailers"}
+	if response {
+		fields = []string{":status", "200"}
+	}
+	block := headerBlock(t, append(fields, "content-type", "application/grpc")...)
+	var wire bytes.Buffer
+	f := http2.NewFramer(&wire, nil)
+	require.NoError(t, f.WriteHeaders(http2.HeadersFrameParam{StreamID: 1, EndHeaders: true, BlockFragment: block}))
+	require.NoError(t, f.WriteData(1, !response, []byte{0, 0, 0, 0, 0}))
+	if response {
+		// Successful unary RPCs can omit grpc-message. END_STREAM belongs to HEADERS.
+		trailer := headerBlock(t, "grpc-status", "0")
+		require.NoError(t, f.WriteHeaders(http2.HeadersFrameParam{StreamID: 1, EndStream: true, BlockFragment: trailer[:3]}))
+		require.NoError(t, f.WriteContinuation(1, true, trailer[3:]))
+	}
 	return wire.Bytes()
 }
 
@@ -43,8 +69,8 @@ func examples(t *testing.T) []exchange {
 		{"http", 18080, []byte("GET /probe HTTP/1.1\r\nHost: demo.test\r\nTraceparent: 00-0123456789abcdef0123456789abcdef-0123456789abcdef-01\r\n\r\n"), []byte("HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\npong")},
 		{"redis", 16379, []byte("*2\r\n$3\r\nGET\r\n$3\r\nkey\r\n"), []byte("$4\r\npong\r\n")},
 		{"dns", 10053, query, answer},
-		{"http2", 18082, headers(t, ":method", "GET", ":scheme", "http", ":authority", "demo.test", ":path", "/health"), headers(t, ":status", "204")},
-		{"grpc", 15051, headers(t, ":method", "POST", ":scheme", "http", ":authority", "demo.test", ":path", "/demo.Health/Check", "content-type", "application/grpc"), headers(t, ":status", "200", "content-type", "application/grpc", "grpc-status", "0")},
+		{"http2", 18082, headersOnly(t, ":method", "GET", ":scheme", "http", ":authority", "demo.test", ":path", "/health"), headersOnly(t, ":status", "204")},
+		{"grpc", 15051, grpcFrames(t, false), grpcFrames(t, true)},
 	}
 }
 
@@ -80,9 +106,20 @@ func capture(t *testing.T, cases []exchange) string {
 		require.NoError(t, w.WritePacket(gopacket.CaptureInfo{Timestamp: at, CaptureLength: n, Length: n}, buf.Bytes()))
 		at = at.Add(time.Millisecond)
 	}
+	// Split the nine-byte frame header, HPACK fields and trailing CONTINUATION.
+	writeFragments := func(src, dst int, data []byte) {
+		for i := 0; i < len(data); i += 5 {
+			write(src, dst, data[i:min(i+5, len(data))], false, uint32(i+1))
+		}
+	}
 	for i, c := range cases {
 		client := 31000 + i
 		udp := c.protocol == "dns"
+		if c.protocol == "http2" || c.protocol == "grpc" {
+			writeFragments(client, c.port, c.request)
+			writeFragments(c.port, client, c.response)
+			continue
+		}
 		if c.protocol == "http" {
 			write(client, c.port, c.request[:21], false, 1)
 			write(client, c.port, c.request[21:], false, 22)
