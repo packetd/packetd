@@ -298,8 +298,13 @@ exporter.traces:
   interval: 3s
 
   # Default: 15s
-  # timeout 上报超时时间
+  # timeout 单批上报的总时限，包含重试和退避。停机排空也使用此时限
   timeout: 15s
+
+  # Default: 0
+  # maxRetries 连接中断或 HTTP 429/502/503/504 时的额外尝试次数，范围为 0 至 5
+  # 部分拒收不重发。接收端已处理但响应丢失时，重试可能造成重复
+  maxRetries: 0
 
 # exporter metrics 配置 是否通过 Prometheus RemoteWrite 协议以 HTTP 形式上报数据
 exporter.metrics:

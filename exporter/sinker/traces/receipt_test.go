@@ -105,7 +105,7 @@ func TestOTLPReceipts(t *testing.T) {
 				}
 			}))
 			defer srv.Close()
-			sink, err := New(exporter.Config{Traces: exporter.TracesConfig{Endpoint: srv.URL}})
+			sink, err := New(exporter.Config{Traces: exporter.TracesConfig{Endpoint: srv.URL, MaxRetries: 2}})
 			require.NoError(t, err)
 			defer sink.Close()
 			before := warnings(t)
@@ -143,7 +143,7 @@ func TestOTLPBoundsDecodedResponse(t *testing.T) {
 			_, _ = z.Write(make([]byte, maxResponseBytes+1))
 			_ = z.Close()
 		}))
-		sink, err := New(exporter.Config{Traces: exporter.TracesConfig{Endpoint: srv.URL}})
+		sink, err := New(exporter.Config{Traces: exporter.TracesConfig{Endpoint: srv.URL, MaxRetries: 2}})
 		require.NoError(t, err)
 		require.ErrorContains(t, sink.Sink(traceBatch(2)), "exceeds")
 		sink.Close()

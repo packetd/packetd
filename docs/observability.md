@@ -193,6 +193,27 @@ Labels: `command`
 
 Traces 遵守 OpenTelemetry 定义规范，其 SpanID/TraceID 为随机值。每种协议均给出了 Spec 参考链接。
 
+### OTLP/HTTP 导出和回执
+
+在 [参考配置](../cmd/static/packetd.reference.yaml) 中设置 `exporter.traces.endpoint`，使用 HTTP 或 HTTPS 的完整地址，如 `http://localhost:4318/v1/traces`。packetd 发送 Protobuf 数据，按 [OTLP/HTTP 规范](https://opentelemetry.io/docs/specs/otlp/#otlphttp-response) 处理接收端的回执。这里仅解析导出请求的回执，不读取被观测服务的业务正文。
+
+- HTTP 200 和合法的 Protobuf 回执表示接收成功。空 Protobuf 消息也有效，响应正文解压后最多 4 MiB。请让网关保留回执，避免重定向或改写为 202、204 或 HTML 页面。
+- 若回执包含 `partial_success.rejected_spans`，仅扣除明确拒收的条数。拒收数为零且带有错误消息时，记为全部接收并记录一次警告。两种情况都不会重发该批次。日志中不输出接收端的原始消息。
+- `maxRetries` 默认 `0`，可设为 `1` 至 `5`。仅在未收到响应的连接故障或 HTTP 429、502、503、504 时额外尝试。等待时间从 100 ms 开始逐次翻倍并加随机抖动，同时遵守 `Retry-After` 的秒数或 HTTP 日期。所有尝试和等待共用单批 `timeout`，默认为 15 秒。
+- 停机时所有在途请求和待发送批次共用一次 `timeout`，到期取消发送和等待。进程使用内存队列，超时或异常退出可能丢失数据，响应丢失时重试也可能产生重复。需要跨重启缓冲时，可让本机 [OpenTelemetry Collector 使用持久化发送队列](https://opentelemetry.io/docs/collector/resiliency/)。该队列只覆盖已交给 Collector 的数据。
+
+使用进程端点 `/metrics` 查看以下计数器。协议指标仍由 `/protocol/metrics` 提供。
+
+| 指标 | 计数含义 |
+| --- | --- |
+| `packetd_trace_export_spans_total{result="accepted"}` | 接收端确认接收的 Span 数，含部分成功的已接收部分 |
+| `packetd_trace_export_spans_total{result="rejected"}` | 合法回执明确拒收的 Span 数 |
+| `packetd_trace_export_spans_total{result="unconfirmed"}` | 最终没有有效成功回执的 Span 数，包括请求失败、响应无效及停机未送出的记录 |
+| `packetd_trace_export_retries_total` | 实际额外发送的请求次数，按批次计数 |
+| `packetd_trace_export_warnings_total` | 零拒收且带警告的回执次数 |
+
+每条 Span 仅计入一种最终结果。发送 5 条，首次收到 503，重试后收到 `rejected_spans=1`，最终计入接收 4 条、拒收 1 条、重试 1 次。接收端的确认只覆盖当前一跳。进程退出前若有拒收或未确认的 Span，日志会记录汇总数。
+
 ### AMQP
 
 > https://opentelemetry.io/docs/specs/semconv/messaging/rabbitmq/

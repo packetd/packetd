@@ -14,6 +14,7 @@
 package exporter
 
 import (
+	"errors"
 	"net/url"
 	"time"
 )
@@ -27,18 +28,22 @@ type Config struct {
 }
 
 type TracesConfig struct {
-	Enabled  bool              `config:"enabled"`
-	Batch    int               `config:"batch"`
-	Endpoint string            `config:"endpoint"`
-	Header   map[string]string `config:"header"`
-	Interval time.Duration     `config:"interval"`
-	Timeout  time.Duration     `config:"timeout"`
+	Enabled    bool              `config:"enabled"`
+	Batch      int               `config:"batch"`
+	Endpoint   string            `config:"endpoint"`
+	Header     map[string]string `config:"header"`
+	Interval   time.Duration     `config:"interval"`
+	Timeout    time.Duration     `config:"timeout"`
+	MaxRetries int               `config:"maxRetries"`
 }
 
 func (tc *TracesConfig) Validate() error {
-	_, err := url.Parse(tc.Endpoint)
-	if err != nil {
-		return err
+	endpoint, err := url.Parse(tc.Endpoint)
+	if err != nil || (tc.Enabled && (endpoint.Hostname() == "" || (endpoint.Scheme != "http" && endpoint.Scheme != "https"))) {
+		return errors.New("exporter.traces.endpoint must be an absolute HTTP or HTTPS URL")
+	}
+	if tc.MaxRetries < 0 || tc.MaxRetries > 5 {
+		return errors.New("exporter.traces.maxRetries must be between 0 and 5")
 	}
 
 	if tc.Batch <= 0 {

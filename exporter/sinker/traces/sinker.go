@@ -20,6 +20,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
+	"time"
 
 	"go.opentelemetry.io/collector/pdata/ptrace"
 	"go.opentelemetry.io/collector/pdata/ptrace/ptraceotlp"
@@ -47,7 +49,6 @@ func New(conf exporter.Config) (exporter.Sinker, error) {
 	}
 
 	cli := &http.Client{
-		Timeout: cfg.Timeout,
 		// A redirect is not an OTLP receipt. Never forward the batch or custom headers.
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		Transport: &http.Transport{
@@ -83,9 +84,32 @@ func (s *Sinker) Sink(data any) error {
 	ctx, cancel := context.WithTimeout(s.ctx, s.cfg.Timeout)
 	defer cancel()
 
+	sent := int64(traces.SpanCount())
+	for attempt := 0; ; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if attempt > 0 {
+			exportRetries.Inc()
+		}
+		err := s.post(ctx, b, sent)
+		if err == nil || attempt >= s.cfg.MaxRetries {
+			return err
+		}
+		var transient *transientError
+		if !errors.As(err, &transient) {
+			return err
+		}
+		if err := waitForRetry(ctx, attempt, transient.after); err != nil {
+			return err
+		}
+	}
+}
+
+func (s *Sinker) post(ctx context.Context, b []byte, sent int64) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.cfg.Endpoint, bytes.NewBuffer(b))
 	if err != nil {
-		return err
+		return errors.New("invalid OTLP endpoint")
 	}
 	req.Header.Set("Content-Type", "application/x-protobuf")
 
@@ -95,6 +119,17 @@ func (s *Sinker) Sink(data any) error {
 
 	rsp, err := s.cli.Do(req)
 	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		// Do not include a URL with query parameters in exporter logs.
+		var u *url.Error
+		if errors.As(err, &u) {
+			err = u.Err
+		}
+		if retryableTransport(err) {
+			return &transientError{err: err}
+		}
 		return err
 	}
 
@@ -107,9 +142,13 @@ func (s *Sinker) Sink(data any) error {
 		return fmt.Errorf("OTLP response exceeds %d bytes", maxResponseBytes)
 	}
 	if rsp.StatusCode != http.StatusOK {
-		return fmt.Errorf("OTLP export returned HTTP %d", rsp.StatusCode)
+		err := fmt.Errorf("OTLP export returned HTTP %d", rsp.StatusCode)
+		if retryableStatus(rsp.StatusCode) {
+			return &transientError{err: err, after: retryAfter(rsp.Header.Get("Retry-After"), time.Now())}
+		}
+		return err
 	}
-	return checkReceipt(rsp.Header.Get("Content-Type"), body, int64(traces.SpanCount()))
+	return checkReceipt(rsp.Header.Get("Content-Type"), body, sent)
 }
 
 func (s *Sinker) Close() {
