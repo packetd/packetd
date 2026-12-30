@@ -41,6 +41,7 @@ const (
 	localWritten = `packetd_roundtrip_output_records_total{result="written"}`
 	localDropped = `packetd_roundtrip_output_records_total{result="queue_full"}`
 	localQueue   = "packetd_roundtrip_output_queue_"
+	localWrites  = "packetd_roundtrip_output_write_seconds_count"
 )
 
 // A fixed UDP tuple and question keep connection count and metric
@@ -195,6 +196,46 @@ func measureBurst(t *testing.T, send func(uint16), count func() float64) burstTi
 	slices.Sort(samples)
 	slices.Sort(latency[:])
 	return burstTiming{elapsed: ends[groups-1].Sub(starts[0]), senderP99: samples[(callsPerBurst*99+99)/100-1], visibleP99: latency[(groups*99+99)/100-1]}
+}
+
+func outputDrained(m map[string]float64, total, previousBatches float64, enabled bool) bool {
+	if m["packetd_handled_roundtrips_total"] != total {
+		return false
+	}
+	if !enabled {
+		return true
+	}
+	// Prometheus samples each collector separately. Written records can
+	// include the last batch before its duration or queue gauges are visible.
+	// The recovery probe is sent after drain, so it must start a new batch.
+	return m[localWritten]+m[localDropped] == total && m[acceptedSpans]+m[droppedSpans] == total &&
+		m[localWrites] > previousBatches && m[localWrites] == m[localQueue+"wait_seconds_count"] &&
+		m[localQueue+"size"] == 0 && m[localQueue+"bytes"] == 0 && m[localQueue+"oldest_seconds"] == 0 &&
+		m["packetd_trace_export_queue_size"] == 0
+}
+
+func TestOutputDrainRequiresCompleteBatch(t *testing.T) {
+	m := map[string]float64{
+		"packetd_handled_roundtrips_total": 2049,
+		localWritten:                       2049,
+		acceptedSpans:                      2049,
+		localQueue + "wait_seconds_count":  135,
+		localWrites:                        134,
+	}
+	require.False(t, outputDrained(m, 2049, 134, true), "write histogram still pending")
+	m[localWrites] = 135
+	require.True(t, outputDrained(m, 2049, 134, true))
+	require.False(t, outputDrained(m, 2049, 135, true), "no new batch for the recovery probe")
+	for _, key := range []string{localQueue + "size", localQueue + "bytes", localQueue + "oldest_seconds", "packetd_trace_export_queue_size"} {
+		m[key] = 1
+		require.False(t, outputDrained(m, 2049, 134, true), "stale %s", key)
+		m[key] = 0
+	}
+	m[acceptedSpans]--
+	require.False(t, outputDrained(m, 2049, 134, true), "unconfirmed recovery probe")
+	m = map[string]float64{"packetd_handled_roundtrips_total": 2049}
+	require.True(t, outputDrained(m, 2049, 0, false))
+	require.False(t, outputDrained(m, 2049, 0, true))
 }
 
 func runOutputPressure(t *testing.T, mode string) {
@@ -355,10 +396,10 @@ exporter:
 	var drained map[string]float64
 	waitForDrain := func(total float64) {
 		t.Helper()
+		previous := drained[localWrites]
 		require.Eventually(t, func() bool {
 			drained = metrics()
-			return drained["packetd_handled_roundtrips_total"] == total && (!enabled ||
-				(drained[localWritten]+drained[localDropped] == total && drained[acceptedSpans]+drained[droppedSpans] == total))
+			return outputDrained(drained, total, previous, enabled)
 		}, 5*time.Second, 10*time.Millisecond)
 	}
 	waitForDrain(calls)
@@ -396,7 +437,7 @@ exporter:
 	require.Equal(t, enabled, seen[calls+1])
 	if enabled {
 		require.Positive(t, drained[localQueue+"wait_seconds_count"])
-		require.Equal(t, drained[localQueue+"wait_seconds_count"], drained["packetd_roundtrip_output_write_seconds_count"])
+		require.Equal(t, drained[localQueue+"wait_seconds_count"], drained[localWrites])
 	}
 	t.Logf("output=%s calls=%d recovery_probe=1 elapsed_ms=%.3f calls_per_second=%.1f sender_p99_us=%.2f visible_p99_ms=%.3f kernel_drops=%.0f json_written=%.0f json_dropped=%.0f accepted=%.0f trace_dropped=%.0f queued=%.0f queue_bytes=%.0f oldest_ms=%.2f wait_ms_sum=%.2f batches=%.0f heap=%.0f rss=%.0f goroutines=%.0f stop_ms=%.2f",
 		mode, calls, timing.elapsed.Seconds()*1e3, calls/timing.elapsed.Seconds(), timing.senderP99.Seconds()*1e6, timing.visibleP99.Seconds()*1e3, lost, drained[localWritten], drained[localDropped], drained[acceptedSpans], drained[droppedSpans], m[localQueue+"size"], m[localQueue+"bytes"], m[localQueue+"oldest_seconds"]*1e3, drained[localQueue+"wait_seconds_sum"]*1e3, drained[localQueue+"wait_seconds_count"], m["go_memstats_heap_alloc_bytes"], m["process_resident_memory_bytes"], m["go_goroutines"], stopTime.Seconds()*1e3)
