@@ -98,14 +98,14 @@ DNS 每个连接保留至多 64 个候选查询，在一分钟的采集时间内
 - CI 上传覆盖率，增量 lint 和安全检查在普通分支推送时对比与 origin/master 的共同祖先，PR 与 master 推送使用上述事件基线。Integration 运行回放、反例和 Linux 网卡测试。
 - Compatibility 运行原生回放和 Docker 启动检查。Robustness 在定时运行中延长 Fuzz 和资源检查时长，失败时保存 Fuzz 样本。
 - Benchmark 在同一 Runner 上做协议性能对照。报告和原始样本通过 benchmark artifact 下载，检查失败时也保留已生成的文件。
-- Security 用 actionlint 检查工作流，并列出 govulncheck 检出的可达公告。新增公告导致失败，已有公告仍保留在报告中。
+- Security 用 actionlint 检查工作流，并用 govulncheck 检查源码和本次构建的 packetd 二进制。源码可达或二进制符号命中任一公告都导致失败。
 - Release 在四个平台构建、解包、运行和验证校验和，下载 verified-release 后可用 `sha256sum -c SHA256SUMS` 核验。分支推送及手动运行均跳过发布。只有推送与 VERSION 一致的版本标签才创建 GitHub Release。
 
 ### 定时扫描与镜像复现
 
-定时安全扫描和 master 手动扫描使用[历史公告清单](../.github/govulncheck-baseline.ids)，防止新公告在两次实时扫描中同时出现而漏报。
-初始清单来自 2026-12-30 对 `0152f84` 的检查，工具为 Go 1.24.13 和 govulncheck v1.1.4。清单只记录历史可达 ID，不代表风险已被接受。
-审查 `vulnerability-report` 中的 `head.json`、`new.ids` 和 `metadata.txt`，修复后移除不再可达的 ID。要更新清单时，在变更说明中记录检查日期、原因和处理决定，单独复核差异。
+所有事件都要求 `head.ids` 和 `binary.ids` 为空。定时和 master 手动扫描以零为基线，其他事件另外对照基线提交，生成 `new.ids` 辅助排查。即使两个版本同时受新公告影响，检查也会失败。扫描器退出异常、空报告、无效 JSON 或缺少模块清单同样会失败。
+
+在 [Security 工作流](../.github/workflows/security.yaml) 指定的版本上安装 `govulncheck`，运行 `bash tests/advisories.sh`。如使用 GVM 等版本管理器，请确保 `GOROOT` 和 `PATH` 指向当前工具链。查看 `vulnerability-report` 中的 `metadata.txt` 核对版本与数据库时间，使用 `head.json` 复核调用路径，使用 `binary.json` 复核二进制符号。二进制扫描可能保守地报告未调用的函数，模块或包级别的匹配仅留在 JSON 中供复核。
 
 运行 `make image IMAGE=packetd:local`，再用 `docker run --rm packetd:local version` 检查 GitHash。
 直接使用 Docker 时需传入 `--build-arg COMMIT="$(git rev-parse HEAD)"`。更新 Go 时同步修改版本文件和 Dockerfile 的官方镜像版本与多架构摘要，运行原生及容器检查。

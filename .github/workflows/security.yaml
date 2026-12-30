@@ -26,13 +26,13 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup
       - run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.7 -shellcheck=""
-      - name: Compare reachable Go advisories with the base revision or saved inventory
+      - name: Check Go source and the packetd binary for known advisories
         env:
           PR_BASE: ${{ github.event.pull_request.base.sha }}
           PUSH_BEFORE: ${{ github.event.before }}
         shell: bash
         run: |
-          go install golang.org/x/vuln/cmd/govulncheck@v1.1.4
+          go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
           bash tests/advisories.sh dist/advisories
       - if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
