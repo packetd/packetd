@@ -109,7 +109,7 @@ func fromHTTP2Response(rsp *phttp2.Response) *Response {
 		Port:           rsp.Port,
 		Proto:          PROTO,
 		Status:         rsp.Status,
-		GRPCStatusCode: grpcStatusCode(rsp.Status, rsp.Header.Get(trailersGrpcStatus)),
+		GRPCStatusCode: grpcStatusCode(rsp.Status, rsp.Header.Get("Grpc-Status")),
 		Metadata:       rsp.Header,
 		Size:           rsp.Size,
 		Time:           rsp.Time,

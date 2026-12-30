@@ -34,6 +34,7 @@ type decoder struct {
 	pending     headerBlock
 	hfd         *HeaderFieldDecoder
 	streams     map[uint32]*stream
+	spare       *stream
 	first, last uint32
 	matcher     *streamMatcher
 }
@@ -190,8 +191,9 @@ func (d *decoder) dispatch(f frame, t time.Time) *role.Object {
 	default:
 		return nil
 	}
+	obj := d.archive(f.id, s, t)
 	d.removeStream(f.id)
-	return d.archive(f.id, s, t)
+	return obj
 }
 
 // Link idle control frames at the front and active streams at the back.
@@ -200,7 +202,12 @@ func (d *decoder) newStream(id uint32, idle bool) *stream {
 	if len(d.streams) >= MaxConcurrentStreams {
 		d.removeStream(d.first)
 	}
-	s := &stream{}
+	s := d.spare
+	if s == nil {
+		s = &stream{}
+	} else {
+		d.spare = nil
+	}
 	d.streams[id] = s
 	if idle && d.first != 0 {
 		d.streams[d.first].prev = id
@@ -239,5 +246,11 @@ func (d *decoder) removeStream(id uint32) {
 	if s := d.streams[id]; s != nil {
 		d.unlinkStream(s)
 		delete(d.streams, id)
+		// Reuse one cleared stream per direction. Do not retain its headers
+		// or the high-water mark of a multiplexed connection.
+		if d.spare == nil {
+			*s = stream{}
+			d.spare = s
+		}
 	}
 }

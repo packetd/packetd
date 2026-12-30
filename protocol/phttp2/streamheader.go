@@ -32,9 +32,9 @@ func (hfd *HeaderFieldDecoder) readTrailers(b []byte, fields http.Header, keep b
 		return hfd.walk(b, nil)
 	}
 	return hfd.walk(b, func(f *fasthttp2.HeaderField) {
-		for _, key := range hfd.trailerKeys {
+		for i, key := range hfd.trailerKeys {
 			if key == string(f.KeyBytes()) {
-				fields.Set(key, f.Value())
+				fields[hfd.trailerNames[i]] = []string{f.Value()}
 				return
 			}
 		}

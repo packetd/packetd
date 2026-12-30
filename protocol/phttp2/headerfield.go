@@ -149,19 +149,27 @@ func (hfs *HeaderFields) IsTrailers() bool {
 //   - 无法获取【已经建链】的会话的前面已经发送过的 Header Field
 //     这部分数据只存在客户端或者服务端程序的内存中 即拿到了 Index 也无法从 Table 中构建出正确的 Field
 type HeaderFieldDecoder struct {
-	trailerKeys []string
-	decoder     *fasthttp2.HPACK
-	field       fasthttp2.HeaderField
+	trailerKeys  []string
+	trailerNames []string
+	decoder      *fasthttp2.HPACK
+	field        fasthttp2.HeaderField
 }
 
 // NewHeaderFieldDecoder 构建并返回 HeaderFieldDecoder 实例
 //
 // 初始化是向 *Hpack Pool 申请了实例 需在销毁时调用 Release 释放资源
 func NewHeaderFieldDecoder(trailerKeys ...string) *HeaderFieldDecoder {
-	return &HeaderFieldDecoder{
+	hfd := &HeaderFieldDecoder{
 		trailerKeys: trailerKeys,
 		decoder:     fasthttp2.AcquireHPACK(),
 	}
+	if len(trailerKeys) > 0 {
+		hfd.trailerNames = make([]string, len(trailerKeys))
+		for i, key := range trailerKeys {
+			hfd.trailerNames[i] = http.CanonicalHeaderKey(key)
+		}
+	}
+	return hfd
 }
 
 // Decode 解析 HeaderFields

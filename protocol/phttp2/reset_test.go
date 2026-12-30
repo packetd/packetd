@@ -24,6 +24,27 @@ import (
 	"github.com/packetd/packetd/internal/zerocopy"
 )
 
+func TestReusedStreamDoesNotRetainMetadata(t *testing.T) {
+	d := NewDecoder(socket.Tuple{DstPort: 8080}, 8080, common.NewOptions()).(*decoder)
+	defer d.Free()
+	q1 := buildFrame(1, frameHeaders, flagEndHeaders, []byte("\x82\x84\x00\x03x-a\x03one"))
+	q3 := buildFrame(3, frameHeaders, flagEndHeaders, []byte("\x83\x85"))
+	wire := append(q1, buildFrame(1, frameData, flagEndStream, []byte("first"))...)
+	wire = append(wire, q3...)
+	wire = append(wire, buildFrame(3, frameData, flagEndStream, nil)...)
+	got, err := d.Decode(zerocopy.NewBuffer(wire), startTime)
+	require.NoError(t, err)
+	require.Len(t, got, 2)
+	first, second := got[0].Obj.(*Request), got[1].Obj.(*Request)
+	require.Equal(t, "one", first.Header.Get("X-A"))
+	require.Empty(t, second.Header)
+	require.Equal(t, "POST", second.Method)
+	require.Equal(t, len(q3)+headerLength, second.Size)
+	require.Empty(t, d.streams)
+	require.NotNil(t, d.spare)
+	require.Zero(t, *d.spare)
+}
+
 func TestCrossDirectionResetKeepsHPACKContinuations(t *testing.T) {
 	st := socket.Tuple{SrcPort: 52003, DstPort: 8080}
 	client := NewDecoder(st, 8080, common.NewOptions()).(*decoder)
