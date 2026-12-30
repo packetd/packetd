@@ -38,9 +38,9 @@ type Exporter struct {
 	traceStop    sync.Once
 	traceTimer   *time.Timer
 	pendingSpans atomic.Int64
-	// Only the export worker updates these counters until Close joins it.
+	// Only the export worker records partial rejections. Cancellation can also affect producers.
 	rejectedSpans    int64
-	unconfirmedSpans int64
+	unconfirmedSpans atomic.Int64
 
 	metricsStorage *metricstorage.Storage
 	tracesStorage  *tracestroage.Storage
@@ -92,7 +92,8 @@ func New(conf *confengine.Config, metricsStorage *metricstorage.Storage) (*Expor
 		roundTripsSinker: roundTripsSinker,
 	}
 	if cfg.Traces.Enabled {
-		exp.tracesStorage = tracestroage.New(cfg.Traces.Batch, cfg.Traces.Interval)
+		tc := cfg.Traces
+		exp.tracesStorage = tracestroage.NewQueue(tc.Batch, tc.Interval, tc.QueueSize, tc.QueueFullPolicy == dropNewest)
 	}
 	return exp, nil
 }
@@ -100,6 +101,7 @@ func New(conf *confengine.Config, metricsStorage *metricstorage.Storage) (*Expor
 func (e *Exporter) Start() {
 	if e.conf.Traces.Enabled {
 		e.workers.Add(1)
+		activeTraceQueues.Store(e.tracesStorage, struct{}{})
 		go e.loopExportTraces()
 	}
 	if e.conf.Metrics.Enabled {
@@ -130,8 +132,15 @@ func (e *Exporter) Export(record *common.Record) {
 		if !ok {
 			return
 		}
+		// Reserve before sending. The worker may finish before Push returns.
 		e.pendingSpans.Add(1)
-		e.tracesStorage.Push(data.Data)
+		switch e.tracesStorage.Push(data.Data) {
+		case tracestroage.Full:
+			e.pendingSpans.Add(-1)
+			traceDropped.Inc()
+		case tracestroage.Closed:
+			e.recordTraceResult(1, context.Canceled)
+		}
 
 	case common.RecordRoundTrips:
 		if !e.conf.RoundTrips.Enabled {
@@ -170,7 +179,10 @@ func (e *Exporter) loopExportMetrics() {
 func (e *Exporter) loopExportTraces() {
 	defer e.workers.Done()
 	for traces := range e.tracesStorage.Pop() {
-		e.recordTraceResult(int64(traces.SpanCount()), e.tracesSinker.Sink(traces))
+		start := time.Now()
+		err := e.tracesSinker.Sink(traces)
+		traceExportDuration.Observe(time.Since(start).Seconds())
+		e.recordTraceResult(int64(traces.SpanCount()), err)
 	}
 }
 
@@ -208,14 +220,15 @@ func (e *Exporter) Close() {
 		}
 		e.workers.Wait()
 		if e.tracesStorage != nil {
+			activeTraceQueues.Delete(e.tracesStorage)
 			e.traceTimer.Stop()
 			e.stopTraces()
 			// The drain deadline may have cancelled the packer or blocked producers.
 			if n := e.pendingSpans.Load(); n > 0 {
 				e.recordTraceResult(n, context.Canceled)
 			}
-			if e.rejectedSpans != 0 || e.unconfirmedSpans != 0 {
-				logger.Warnf("trace export summary: rejected=%d unconfirmed=%d", e.rejectedSpans, e.unconfirmedSpans)
+			if e.rejectedSpans != 0 || e.unconfirmedSpans.Load() != 0 {
+				logger.Warnf("trace export summary: rejected=%d unconfirmed=%d", e.rejectedSpans, e.unconfirmedSpans.Load())
 			}
 		}
 	})

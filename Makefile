@@ -58,7 +58,7 @@ FUZZ_TIME ?= 15s
 STRESS_TIME ?= 10s
 BENCH_COUNT ?= 10
 BENCH_TIME ?= 200ms
-.PHONY: test-race test-fuzz test-stability test-replay test-e2e test-observability benchmark benchmark-compare verify verify-docs verify-config
+.PHONY: test-race test-fuzz test-stability test-replay test-e2e test-observability test-pressure benchmark benchmark-compare verify verify-docs verify-config
 
 test-race:
 	$(GO) test -race -count=1 ./...
@@ -78,6 +78,9 @@ test-e2e: build
 	PACKETD_BIN="$(CURDIR)/packetd" PACKETD_LIVE=1 $(GO) test -count=1 -v -run TestLive ./tests/integration
 
 test-observability: test-e2e
+
+test-pressure: build
+	PACKETD_BIN="$(CURDIR)/packetd" PACKETD_PRESSURE=1 $(GO) test -count=1 -v -run '^TestTracePressure$$' ./tests/integration
 
 benchmark:
 	GOMAXPROCS=1 GOGC=100 $(GO) test -pgo=off -run '^$$' -bench '^Benchmark(Decode|RoundTrip)' -benchmem -count=$(BENCH_COUNT) -benchtime=$(BENCH_TIME) ./tests/quality

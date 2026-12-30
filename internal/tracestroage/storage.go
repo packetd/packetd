@@ -23,6 +23,14 @@ import (
 	"github.com/packetd/packetd/common"
 )
 
+type PushResult uint8
+
+const (
+	Queued PushResult = iota
+	Full
+	Closed
+)
+
 type Storage struct {
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -31,37 +39,59 @@ type Storage struct {
 	finished bool
 	done     chan struct{}
 
-	out      chan ptrace.Traces
-	in       chan ptrace.Span
-	batch    int
-	interval time.Duration
+	out        chan ptrace.Traces
+	in         chan ptrace.Span
+	batch      int
+	interval   time.Duration
+	dropNewest bool
 }
 
 func New(batch int, interval time.Duration) *Storage {
+	return NewQueue(batch, interval, 0, false)
+}
+
+// NewQueue bounds the input separately from batches being packed and exported.
+func NewQueue(batch int, interval time.Duration, capacity int, dropNewest bool) *Storage {
+	if capacity == 0 {
+		capacity = common.Concurrency()
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &Storage{
-		ctx:      ctx,
-		cancel:   cancel,
-		done:     make(chan struct{}),
-		batch:    batch,
-		interval: interval,
-		in:       make(chan ptrace.Span, common.Concurrency()),
-		out:      make(chan ptrace.Traces, 1),
+		ctx:        ctx,
+		cancel:     cancel,
+		done:       make(chan struct{}),
+		batch:      batch,
+		interval:   interval,
+		in:         make(chan ptrace.Span, capacity),
+		dropNewest: dropNewest,
+		out:        make(chan ptrace.Traces, 1),
 	}
 	go s.pack()
 	return s
 }
 
-func (s *Storage) Push(span ptrace.Span) {
+func (s *Storage) Size() int     { return len(s.in) }
+func (s *Storage) Capacity() int { return cap(s.in) }
+
+func (s *Storage) Push(span ptrace.Span) PushResult {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	if s.finished || s.ctx.Err() != nil {
-		return
+		return Closed
+	}
+	if s.dropNewest {
+		select {
+		case s.in <- span:
+			return Queued
+		default:
+			return Full
+		}
 	}
 	select {
 	case <-s.ctx.Done():
-		return
+		return Closed
 	case s.in <- span:
+		return Queued
 	}
 }
 

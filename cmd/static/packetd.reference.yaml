@@ -306,6 +306,13 @@ exporter.traces:
   # 部分拒收不重发。接收端已处理但响应丢失时，重试可能造成重复
   maxRetries: 0
 
+  # 输入队列容量，单位为 Span，范围 0 至 1048576。0 沿用当前 CPU 数量的两倍
+  # 此值不包含正在组装、等待导出和发送中的批次
+  queueSize: 0
+
+  # block 队列满时等待，drop_newest 仅丢弃新到达的 Span 并单独计数
+  queueFullPolicy: block
+
 # exporter metrics 配置 是否通过 Prometheus RemoteWrite 协议以 HTTP 形式上报数据
 exporter.metrics:
   # Default: false

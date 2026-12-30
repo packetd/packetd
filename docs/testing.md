@@ -14,6 +14,7 @@ Ubuntu 安装 `libpcap-dev`，macOS 使用 Command Line Tools 的 SDK。
 | `make test-race` | 全部 Go 包的竞态测试。外部抓包进程另行运行 |
 | `make test-replay` | 构建 CLI、生成临时 Ethernet PCAP、执行 watch、对照 JSON |
 | `make test-e2e` 或 `make test-observability` | 启动 agent、回环收发、核对 JSON、指标和 Protobuf Span |
+| `make test-pressure` | 回环产生 HTTP、Redis、DNS 流量，分别关闭、正常发送、阻塞或丢弃 Trace，核对本地记录、接收和丢弃计数 |
 | `make test-fuzz FUZZ_TIME=30s` | HTTP、HTTP/2、HTTP/2 分片、DNS，每个目标各执行指定时长 |
 | `make test-stability STRESS_TIME=1m` | 反复创建、解码及释放，检查 GC 后堆、协程数及 Linux FD 数 |
 | `make benchmark BENCH_COUNT=6` | 当前工作区的冷启动、连接复用、HPACK 和多流配对基准 |

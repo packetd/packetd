@@ -40,3 +40,8 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup
       - run: make test-stability STRESS_TIME=${{ github.event_name == 'schedule' && '5m' || '15s' }}
+      - name: Exercise bounded queues with real loopback traffic
+        run: |
+          make build
+          sudo setcap cap_net_raw=ep ./packetd
+          PACKETD_BIN="$PWD/packetd" PACKETD_PRESSURE=1 go test -v -count=1 -run '^TestTracePressure$' ./tests/integration

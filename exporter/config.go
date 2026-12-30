@@ -19,7 +19,11 @@ import (
 	"time"
 )
 
-const defaultTimeout = 15 * time.Second
+const (
+	defaultTimeout    = 15 * time.Second
+	maxTraceQueueSize = 1 << 20
+	dropNewest        = "drop_newest"
+)
 
 type Config struct {
 	Traces     TracesConfig     `config:"traces"`
@@ -28,13 +32,15 @@ type Config struct {
 }
 
 type TracesConfig struct {
-	Enabled    bool              `config:"enabled"`
-	Batch      int               `config:"batch"`
-	Endpoint   string            `config:"endpoint"`
-	Header     map[string]string `config:"header"`
-	Interval   time.Duration     `config:"interval"`
-	Timeout    time.Duration     `config:"timeout"`
-	MaxRetries int               `config:"maxRetries"`
+	Enabled         bool              `config:"enabled"`
+	Batch           int               `config:"batch"`
+	Endpoint        string            `config:"endpoint"`
+	Header          map[string]string `config:"header"`
+	Interval        time.Duration     `config:"interval"`
+	Timeout         time.Duration     `config:"timeout"`
+	MaxRetries      int               `config:"maxRetries"`
+	QueueSize       int               `config:"queueSize"`
+	QueueFullPolicy string            `config:"queueFullPolicy"`
 }
 
 func (tc *TracesConfig) Validate() error {
@@ -44,6 +50,17 @@ func (tc *TracesConfig) Validate() error {
 	}
 	if tc.MaxRetries < 0 || tc.MaxRetries > 5 {
 		return errors.New("exporter.traces.maxRetries must be between 0 and 5")
+	}
+
+	if tc.QueueSize < 0 || tc.QueueSize > maxTraceQueueSize {
+		return errors.New("exporter.traces.queueSize must be between 0 and 1048576")
+	}
+	switch tc.QueueFullPolicy {
+	case "", "block":
+		tc.QueueFullPolicy = "block"
+	case dropNewest:
+	default:
+		return errors.New("exporter.traces.queueFullPolicy must be block or drop_newest")
 	}
 
 	if tc.Batch <= 0 {

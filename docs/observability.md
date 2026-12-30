@@ -202,7 +202,14 @@ Traces 遵守 OpenTelemetry 定义规范，其 SpanID/TraceID 为随机值。每
 - `maxRetries` 默认 `0`，可设为 `1` 至 `5`。仅在未收到响应的连接故障或 HTTP 429、502、503、504 时额外尝试。等待时间从 100 ms 开始逐次翻倍并加随机抖动，同时遵守 `Retry-After` 的秒数或 HTTP 日期。所有尝试和等待共用单批 `timeout`，默认为 15 秒。
 - 停机时所有在途请求和待发送批次共用一次 `timeout`，到期取消发送和等待。进程使用内存队列，超时或异常退出可能丢失数据，响应丢失时重试也可能产生重复。需要跨重启缓冲时，可让本机 [OpenTelemetry Collector 使用持久化发送队列](https://opentelemetry.io/docs/collector/resiliency/)。该队列只覆盖已交给 Collector 的数据。
 
-使用进程端点 `/metrics` 查看以下计数器。三种 Span 结果从进程启动时就以零值提供。协议指标仍由 `/protocol/metrics` 提供。
+### OTLP 队列与背压
+
+`exporter.traces.queueSize` 以 Span 为单位，可设为 0 至 1048576。默认 0 使用 `2 × runtime.NumCPU()`。容量只限制输入缓冲区，不含正在组装、排队导出和发送中的批次，也不限制单条 Span 的字节数。可从峰值每秒 Span 数乘以期望吸收的短暂阻塞秒数估算，再核对进程内存。
+
+- 默认 `queueFullPolicy: block` 在输入队列满时等待。接收端长时间不可用会使处理请求的工作协程等待，可能引起抓包丢失。
+- 可容忍 Trace 缺失的吞吐优先场景可设为 `drop_newest`。队列满时只丢弃新到达的 Span，保留已排队的 Span，接收端恢复后继续发送。队列丢弃、接收端拒绝和抓包丢失分别计数。
+
+使用进程端点 `/metrics` 查看以下指标。三种 Span 结果从进程启动时就以零值提供。协议指标仍由 `/protocol/metrics` 提供。
 
 | 指标 | 计数含义 |
 | --- | --- |
@@ -211,8 +218,12 @@ Traces 遵守 OpenTelemetry 定义规范，其 SpanID/TraceID 为随机值。每
 | `packetd_trace_export_spans_total{result="unconfirmed"}` | 最终没有有效成功回执的 Span 数，包括请求失败、响应无效及停机未送出的记录 |
 | `packetd_trace_export_retries_total` | 实际额外发送的请求次数，按批次计数 |
 | `packetd_trace_export_warnings_total` | 零拒收且带警告的回执次数 |
+| `packetd_trace_export_queue_size` | 抓取时等候打包的 Span 数 |
+| `packetd_trace_export_queue_capacity` | 已开启的输入缓冲区总容量 |
+| `packetd_trace_export_dropped_spans_total{reason="queue_full"}` | 启用 drop_newest 后因队列满而未入队的 Span 数 |
+| `packetd_trace_export_duration_seconds` | 每批发送耗时直方图，含重试和退避，不含排队时间 |
 
-每条 Span 仅计入一种最终结果。发送 5 条，首次收到 503，重试后收到 `rejected_spans=1`，最终计入接收 4 条、拒收 1 条、重试 1 次。接收端的确认只覆盖当前一跳。进程退出前若有拒收或未确认的 Span，日志会记录汇总数。
+每条 Span 只计入一个最终结果或一次主动丢弃。发送 5 条，首次收到 503，重试后收到 `rejected_spans=1`，最终计入接收 4 条、拒收 1 条、重试 1 次。接收端的确认只覆盖当前一跳。进程退出前若有拒收或未确认的 Span，日志会记录汇总数。
 
 ### AMQP
 

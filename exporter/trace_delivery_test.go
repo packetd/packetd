@@ -17,6 +17,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -81,7 +83,7 @@ func TestTraceDeliveryCountsEachSpanOnce(t *testing.T) {
 	require.Equal(t, 4, sink.calls)
 	require.Zero(t, exp.pendingSpans.Load())
 	require.EqualValues(t, 1, exp.rejectedSpans)
-	require.EqualValues(t, 3, exp.unconfirmedSpans)
+	require.EqualValues(t, 3, exp.unconfirmedSpans.Load())
 	after := spanCounts(t)
 	for label, n := range map[string]float64{"accepted": 3, "rejected": 1, "unconfirmed": 3} {
 		require.Equal(t, n, after[label]-before[label], label)
@@ -101,6 +103,129 @@ func TestCancelledPackerCountsUnsentSpans(t *testing.T) {
 	exp.Close()
 	require.Zero(t, sink.calls)
 	require.Zero(t, exp.pendingSpans.Load())
-	require.EqualValues(t, 1, exp.unconfirmedSpans)
+	require.EqualValues(t, 1, exp.unconfirmedSpans.Load())
 	require.Equal(t, 1.0, spanCounts(t)["unconfirmed"]-before["unconfirmed"])
+}
+
+func TestTraceQueueOptions(t *testing.T) {
+	cfg := TracesConfig{}
+	require.NoError(t, cfg.Validate())
+	require.Zero(t, cfg.QueueSize)
+	require.Equal(t, "block", cfg.QueueFullPolicy)
+	for _, n := range []int{-1, maxTraceQueueSize + 1} {
+		cfg.QueueSize = n
+		require.ErrorContains(t, cfg.Validate(), "queueSize")
+	}
+	cfg.QueueSize = maxTraceQueueSize
+	cfg.QueueFullPolicy = "discard"
+	require.ErrorContains(t, cfg.Validate(), "queueFullPolicy")
+	cfg.QueueFullPolicy = "drop_newest"
+	require.NoError(t, cfg.Validate())
+}
+
+type heldSink struct {
+	Sinker
+	resume  chan struct{}
+	release sync.Once
+}
+
+func (s *heldSink) Sink(any) error { <-s.resume; return nil }
+func (s *heldSink) Close()         { s.release.Do(func() { close(s.resume) }) }
+
+func queueMetrics(t *testing.T) map[string]float64 {
+	t.Helper()
+	families, err := prometheus.DefaultGatherer.Gather()
+	require.NoError(t, err)
+	values := map[string]float64{}
+	for _, f := range families {
+		name := strings.TrimPrefix(f.GetName(), "packetd_trace_export_")
+		switch name {
+		case "queue_capacity", "queue_size":
+			values[name] = f.Metric[0].GetGauge().GetValue()
+		case "dropped_spans_total":
+			require.Equal(t, "queue_full", f.Metric[0].GetLabel()[0].GetValue())
+			values[name] = f.Metric[0].GetCounter().GetValue()
+		case "duration_seconds":
+			values[name] = float64(f.Metric[0].GetHistogram().GetSampleCount())
+		}
+	}
+	require.Len(t, values, 4)
+	return values
+}
+
+func TestTraceFullQueueAccountsOnce(t *testing.T) {
+	before := spanCounts(t)
+	stats := queueMetrics(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	sink := &heldSink{resume: make(chan struct{})}
+	exp := &Exporter{ctx: ctx, cancel: cancel, conf: Config{Traces: TracesConfig{Enabled: true, Timeout: time.Second}},
+		tracesStorage: tracestroage.NewQueue(1, time.Hour, 1, true), tracesSinker: sink}
+	exp.Start()
+	t.Cleanup(exp.Close)
+	t.Cleanup(sink.Close)
+	send := func() { exp.Export(common.NewRecord(common.RecordTraces, &common.TracesData{Data: ptrace.NewSpan()})) }
+	// Wait until each of the first three spans is in the export pipeline.
+	for range 3 {
+		send()
+		require.Eventually(t, func() bool { return exp.tracesStorage.Size() == 0 }, time.Second, time.Millisecond)
+	}
+	send()
+	var producers sync.WaitGroup
+	for range 8 {
+		producers.Go(func() {
+			for range 100 {
+				send()
+			}
+		})
+	}
+	producers.Wait()
+	full := queueMetrics(t)
+	require.Equal(t, 1., full["queue_capacity"])
+	require.Equal(t, 1., full["queue_size"])
+	require.Equal(t, 800., full["dropped_spans_total"]-stats["dropped_spans_total"])
+	require.EqualValues(t, 4, exp.pendingSpans.Load())
+	sink.Close()
+	exp.Close()
+	after := queueMetrics(t)
+	require.Zero(t, after["queue_capacity"])
+	require.Zero(t, after["queue_size"])
+	require.Equal(t, 4., after["duration_seconds"]-stats["duration_seconds"])
+	require.Zero(t, exp.pendingSpans.Load())
+	got := spanCounts(t)
+	require.Equal(t, 4., got["accepted"]-before["accepted"])
+	require.Equal(t, before["unconfirmed"], got["unconfirmed"])
+	require.Equal(t, before["rejected"], got["rejected"])
+}
+
+func TestTraceCancellationReleasesProducers(t *testing.T) {
+	before := spanCounts(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	sink := &heldSink{resume: make(chan struct{})}
+	exp := &Exporter{ctx: ctx, cancel: cancel, conf: Config{Traces: TracesConfig{Enabled: true, Timeout: 50 * time.Millisecond}},
+		tracesStorage: tracestroage.NewQueue(1, time.Hour, 1, false), tracesSinker: sink}
+	exp.Start()
+	t.Cleanup(exp.Close)
+	t.Cleanup(sink.Close)
+	var producers sync.WaitGroup
+	for range 8 {
+		producers.Go(func() {
+			for range 50 {
+				exp.Export(common.NewRecord(common.RecordTraces, &common.TracesData{Data: ptrace.NewSpan()}))
+			}
+		})
+	}
+	require.Eventually(t, func() bool { return exp.pendingSpans.Load() > 4 }, time.Second, time.Millisecond)
+	exp.BeginShutdown()
+	done := make(chan struct{})
+	go func() { producers.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("shutdown did not release blocked producers")
+	}
+	exp.Close()
+	require.Zero(t, exp.pendingSpans.Load())
+	after := spanCounts(t)
+	require.Positive(t, after["unconfirmed"]-before["unconfirmed"])
+	require.Equal(t, 400., after["accepted"]-before["accepted"]+after["unconfirmed"]-before["unconfirmed"])
 }

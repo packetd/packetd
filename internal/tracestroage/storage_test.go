@@ -71,3 +71,44 @@ func TestCloseUnblocksFullQueue(t *testing.T) {
 	}
 	s.Close()
 }
+
+func TestDropNewestPreservesFIFOAndRecovers(t *testing.T) {
+	s := NewQueue(1, time.Hour, 1, true)
+	t.Cleanup(s.Close)
+	require.Equal(t, 1, s.Capacity())
+	push := func(name string) PushResult {
+		span := ptrace.NewSpan()
+		span.SetName(name)
+		return s.Push(span)
+	}
+	// One queued batch, one blocked packer and one span waiting in the input.
+	for _, name := range []string{"a", "b", "c"} {
+		require.Equal(t, Queued, push(name))
+		if name != "c" {
+			require.Eventually(t, func() bool { return s.Size() == 0 }, time.Second, time.Millisecond)
+		}
+	}
+	require.Equal(t, 1, s.Size())
+	for range 100 {
+		require.Equal(t, Full, push("discarded"))
+	}
+	read := func() string {
+		select {
+		case batch := <-s.Pop():
+			return batch.ResourceSpans().At(0).ScopeSpans().At(0).Spans().At(0).Name()
+		case <-time.After(time.Second):
+			t.Fatal("timed out reading queued span")
+			return ""
+		}
+	}
+	require.Equal(t, "a", read())
+	require.Eventually(t, func() bool { return s.Size() == 0 }, time.Second, time.Millisecond)
+	require.Equal(t, Queued, push("d"))
+	s.Finish()
+	require.Equal(t, Closed, push("closed"))
+	for _, name := range []string{"b", "c", "d"} {
+		require.Equal(t, name, read())
+	}
+	s.Close()
+	require.Equal(t, Closed, push("closed"))
+}

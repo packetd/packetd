@@ -17,11 +17,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
 
 	"github.com/packetd/packetd/common"
+	"github.com/packetd/packetd/internal/tracestroage"
 	"github.com/packetd/packetd/logger"
 )
 
@@ -44,7 +46,40 @@ var (
 	traceAccepted    = traceExportSpans.WithLabelValues("accepted")
 	traceRejected    = traceExportSpans.WithLabelValues("rejected")
 	traceUnconfirmed = traceExportSpans.WithLabelValues("unconfirmed")
+	traceDropped     = promauto.NewCounter(prometheus.CounterOpts{
+		Namespace:   common.App,
+		Name:        "trace_export_dropped_spans_total",
+		Help:        "Spans discarded before enqueue because the trace input queue was full.",
+		ConstLabels: prometheus.Labels{"reason": "queue_full"},
+	})
+	traceExportDuration = promauto.NewHistogram(prometheus.HistogramOpts{
+		Namespace: common.App,
+		Name:      "trace_export_duration_seconds",
+		Help:      "Time per exported batch, including retries and backoff.",
+		Buckets:   []float64{0.001, 0.005, 0.01, 0.05, 0.1, 0.5, 1, 2, 5, 10, 15, 30, 60},
+	})
+	activeTraceQueues sync.Map // *tracestroage.Storage -> struct{}
 )
+
+// Read channel depth at scrape time. Updating a gauge on every send and
+// receive adds contention, and concurrent updates can publish stale depths.
+func init() {
+	registerQueueGauge("size", "Spans waiting in trace input queues.", (*tracestroage.Storage).Size)
+	registerQueueGauge("capacity", "Trace input queue capacity in spans.", (*tracestroage.Storage).Capacity)
+}
+
+func registerQueueGauge(name, help string, value func(*tracestroage.Storage) int) {
+	promauto.NewGaugeFunc(prometheus.GaugeOpts{
+		Namespace: common.App, Name: "trace_export_queue_" + name, Help: help,
+	}, func() float64 {
+		var total int
+		activeTraceQueues.Range(func(key, _ any) bool {
+			total += value(key.(*tracestroage.Storage))
+			return true
+		})
+		return float64(total)
+	})
+}
 
 func (e *Exporter) recordTraceResult(n int64, err error) {
 	e.pendingSpans.Add(-n)
@@ -58,7 +93,7 @@ func (e *Exporter) recordTraceResult(n int64, err error) {
 		traceRejected.Add(float64(partial.Rejected))
 		logger.Warnf("OTLP collector rejected %d of %d spans", partial.Rejected, n)
 	default:
-		e.unconfirmedSpans += n
+		e.unconfirmedSpans.Add(n)
 		traceUnconfirmed.Add(float64(n))
 		if !errors.Is(err, context.Canceled) {
 			logger.Errorf("trace export unconfirmed for %d spans: %v", n, err)
