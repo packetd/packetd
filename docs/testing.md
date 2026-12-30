@@ -1,7 +1,8 @@
 # 本机与 GitHub Actions 验证
 
-从仓库根目录运行。使用 Go 1.24、CGO、C 编译器、Python 3、jq 和 libpcap 开发头文件。
-原生 CI 和镜像构建都核对[编译器版本](../.github/go-version)。本机可用 `GOTOOLCHAIN=go1.24.13` 复现。
+从仓库根目录运行。需要 Go 1.26.12 或更新版本、CGO、C 编译器、Python 3、jq 和 libpcap 开发头文件。
+原生 CI 和镜像构建都核对[编译器版本](../.github/go-version)。本机可用 `export GOTOOLCHAIN=go1.27.5` 复现。
+Linux 兼容性任务还会使用 [go.mod](../go.mod) 声明的最低版本执行 `go test -mod=readonly ./...`。
 Ubuntu 安装 `libpcap-dev`，macOS 使用 Command Line Tools 的 SDK。
 测试中的 PCAP、HTTP 和 RPC 内容均为合成数据，不需要生产抓包文件或远程 Collector。
 

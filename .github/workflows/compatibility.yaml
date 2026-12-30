@@ -31,6 +31,12 @@ jobs:
           ./packetd version | grep -F "$GITHUB_SHA"
           test "$(go version -m ./packetd | head -1 | awk '{print $2}')" = "go$(cat .github/go-version)"
           ./packetd --help
+      - name: Test with the minimum Go version from go.mod
+        if: runner.os == 'Linux'
+        run: |
+          export GOTOOLCHAIN="go$(awk '$1 == "go" {print $2}' go.mod)"
+          go version
+          go test -mod=readonly ./...
   docker:
     runs-on: ubuntu-latest
     timeout-minutes: 20
