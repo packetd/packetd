@@ -41,3 +41,12 @@ jobs:
         run: |
           sudo setcap cap_net_raw=ep ./packetd
           PACKETD_BIN="$PWD/packetd" PACKETD_LIVE=1 go test -v -count=1 -run TestLive ./tests/integration
+      - name: Check lo and any with only loopback traffic
+        run: |
+          testbin="$RUNNER_TEMP/pcap.test"
+          go test -c -o "$testbin" ./sniffer/libpcap
+          sudo setcap cap_net_raw=ep "$testbin"
+          sudo unshare --net -- bash -euc '
+            ip link set lo up
+            exec runuser -u "$1" -- env PACKETD_LOOPBACK_TEST=1 "$2" -test.v -test.run "^TestLive" -test.timeout=60s
+          ' -- "$(id -un)" "$testbin"

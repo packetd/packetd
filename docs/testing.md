@@ -33,15 +33,26 @@ sudo setcap -r ./packetd
 不依赖真实 SDK。按协议和服务端口核对 JSON、请求数、耗时与双向字节数直方图、Span 耗时和大小，额外验证 HTTP 的状态和 traceparent 关联。
 只运行 `go test ./...` 时，未设置环境变量的外部进程测试会跳过。
 
+[Linux 抓包测试](../sniffer/libpcap/pcap_linux_test.go) 单独验证 `lo` 和 `any`。在空过滤器、端口过滤器及两种重载方向下，每个回环数据报都应只收到一次。
+[Integration 工作流](../.github/workflows/integration.yaml) 在仅启用回环设备的网络命名空间中执行这一组测试。
+本机复现时可直接使用其中的 `unshare --net` 步骤，将 `RUNNER_TEMP` 指向临时目录。测试进程以普通用户运行，只给测试二进制授予 `CAP_NET_RAW`，并显式设置 `PACKETD_LOOPBACK_TEST=1`。
+
 离线回放把 HTTP/2 和 gRPC 的请求、响应切成每段 5 字节。GET 和 204 直接在 HEADERS 结束。
 gRPC 响应先发 DATA，再用 HEADERS 和 CONTINUATION 发送只有 grpc-status 的尾部字段。
 回放和回环都检查流 ID、初始响应元数据及双向帧总字节数。
 [分片模糊测试](../tests/quality/fragments_test.go) 还会独立改变 HPACK 头块和 TCP 的切点，
 检查后续流能否读取首个流建立的动态表。
 
+[流结束测试](../tests/quality/stream_end_test.go) 覆盖请求 DATA 发完前收到 HTTP 413 或 gRPC Trailers-Only 的情况。
+请求和响应按流 ID 双向配对，允许从大流 ID 开始抓包。每个连接最多保留 100 个等待配对的流，达到上限后新流会淘汰最小的待配对流 ID。
+
 HTTP/2 解码器按连接方向维护 HPACK 动态表。单个头部帧的载荷与拼接后的压缩头块分别限制为 64 KiB。
 超限或头块中断时，解码器丢弃受影响的流并重置该方向的动态表。后续引用旧索引的头块可能暂时无法解码。
 DATA 帧只计入传输大小，不保存业务正文。请求时间取初始帧首字节的到达时间，响应时间取结束帧最后一个字节的到达时间。
+
+[DNS 测试](../protocol/pdns/datagram_length_test.go) 在回答、授权和附加区分别改变资源记录长度，再用同一解码器读取正常报文。
+[控制器停机测试](../controller/shutdown_test.go) 在记录入队后立即停机，逐行检查 JSON 是否完整且唯一，并检查连接池和管理端口是否释放。
+这两组测试都包含在 `go test -race ./...` 中。
 
 ## 协议性能对照
 
