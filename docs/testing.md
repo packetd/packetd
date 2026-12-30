@@ -130,6 +130,12 @@ gRPC 样本有 64 个服务，每个服务分别收到 HTTP/RPC 状态 200/0、2
 - Security 用 actionlint 检查工作流，并用 govulncheck 检查源码和本次构建的 packetd 二进制。源码可达或二进制符号命中任一公告都导致失败。
 - Release 在四个平台构建、解包、运行和验证校验和，下载 verified-release 后可用 `sha256sum -c SHA256SUMS` 核验。分支推送及手动运行均跳过发布。只有推送与 VERSION 一致的版本标签才创建 GitHub Release。
 
+### 核对 fork 与上游 PR 的结果
+
+比较两份 `benchmark` 报告前，先核对各自 `metadata.txt` 中的 `baseline` 和 `candidate`。fork 连续推送时通常只比较本次增量。上游 PR 对比目标分支提交和 GitHub 的[测试合并提交](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#how-the-merge-branch-affects-your-workflow)，因此 `candidate` 可能与源分支提交不同。即使两次测试的代码相同，基线不同也会改变报告中的百分比。
+
+如果 [Compatibility](../.github/workflows/compatibility.yaml) 的原生任务被取消，先看该任务的注释和步骤。注释显示未分配到托管运行器且没有执行任何步骤时，回放和停机测试都还没开始。可在对应系统运行 `make test-replay test-shutdown`，再由有上游写权限的维护者[单独重跑该任务](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs)。如果步骤已经执行，按首个失败步骤的日志排查。
+
 ### 定时扫描与镜像复现
 
 所有事件都要求 `head.ids` 和 `binary.ids` 为空。定时和 master 手动扫描以零为基线，其他事件另外对照基线提交，生成 `new.ids` 辅助排查。即使两个版本同时受新公告影响，检查也会失败。扫描器退出异常、空报告、无效 JSON 或缺少模块清单同样会失败。
@@ -141,7 +147,7 @@ gRPC 样本有 64 个服务，每个服务分别收到 HTTP/RPC 状态 200/0、2
 
 ### 数据库、镜像与发布包检查
 
-Security 每天下载一次 [Go 漏洞库快照](https://go.dev/doc/security/vuln/database)，同一个任务内的扫描共用这份快照。对比官方索引、压缩包和扫描报告中的修改时间，记录 SHA256。修改时间是公告版本信息，不能用距当前日期的天数推断下载失败。
+Security 的每次 `audit` 运行都会下载一份 [Go 漏洞库快照](https://go.dev/doc/security/vuln/database)，同一个任务内的扫描共用这份快照。对比官方索引、压缩包和扫描报告中的修改时间，记录 SHA256。修改时间是公告版本信息，不能用距当前日期的天数推断下载失败。
 
 Compatibility 在 Docker 启动检查后按镜像 ID 运行 Trivy，另有每日镜像检查。本机可使用 Trivy 0.77.0 执行 `bash tests/scan-image.sh packetd:local`。查看 `image-audit` 中的完整 JSON 和 `policy.json`。缺少 Debian、libpcap 或 Go 清单，以及有可用修复版本的 HIGH、CRITICAL 记录均使检查失败。无可用修复的记录单列，维护者应根据上游状态复核影响并在有修复时更新。组件匹配和 Go 可达符号命中含义不同。
 
