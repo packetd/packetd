@@ -22,7 +22,6 @@ import (
 
 	"github.com/packetd/packetd/confengine"
 	"github.com/packetd/packetd/controller"
-	"github.com/packetd/packetd/internal/sigs"
 	"github.com/packetd/packetd/logger"
 )
 
@@ -36,43 +35,43 @@ var agentCmd = &cobra.Command{
 			os.Exit(1)
 		}
 
-		ctr, err := controller.New(cfg, configPath)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "failed to create controller: %v\n"+
-				"Note: This operation may requires root privileges (try running with 'sudo')", err)
+		if err := runCapture(cfg, configPath); err != nil {
+			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
-		}
-		if err := ctr.Start(); err != nil {
-			fmt.Fprintf(os.Stderr, "failed to start controller: %v\n", err)
-			os.Exit(1)
-		}
-
-		var reloadTotal int
-		for {
-			select {
-			case <-sigs.Terminate():
-				ctr.Stop()
-				return
-
-			case <-sigs.Reload():
-				reloadTotal++
-
-				// 需要重新加载配置文件 reload 失败则保持原配置运行
-				cfg, err := confengine.LoadConfigPath(configPath)
-				if err != nil {
-					fmt.Fprintf(os.Stderr, "failed to load config (count=%d): %v\n", reloadTotal, err)
-					continue
-				}
-
-				start := time.Now()
-				if err := ctr.Reload(cfg); err != nil {
-					logger.Errorf("failed to reload config: %v", err)
-				}
-				logger.Infof("reload count=%d, take %s", reloadTotal, time.Since(start))
-			}
 		}
 	},
 	Example: "# packetd agent --config packetd.yaml",
+}
+
+func waitForStop(ctr *controller.Controller, path string, stop <-chan struct{}, reload <-chan os.Signal) {
+	var reloadTotal int
+	for {
+		select {
+		case <-stop:
+			return
+
+		case <-reload:
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			reloadTotal++
+
+			// 需要重新加载配置文件 reload 失败则保持原配置运行
+			cfg, err := confengine.LoadConfigPath(path)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "failed to load config (count=%d): %v\n", reloadTotal, err)
+				continue
+			}
+
+			start := time.Now()
+			if err := ctr.Reload(cfg); err != nil {
+				logger.Errorf("failed to reload config: %v", err)
+			}
+			logger.Infof("reload count=%d, take %s", reloadTotal, time.Since(start))
+		}
+	}
 }
 
 var configPath string

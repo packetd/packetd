@@ -1,0 +1,100 @@
+name: Security
+on:
+  workflow_dispatch:
+  push:
+    branches: [master, 'ci/**']
+  pull_request:
+    branches: [master]
+  schedule:
+    - cron: '25 4 * * *'
+    - cron: '40 5 * * 1'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  audit:
+    if: github.event_name != 'schedule' || github.event.schedule == '25 4 * * *'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.7 -shellcheck=""
+      - name: Check Go source and the packetd binary for known advisories
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+        shell: bash
+        run: |
+          go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
+          bash tests/advisories.sh dist/advisories
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: vulnerability-report
+          path: dist/advisories/
+          if-no-files-found: warn
+
+  codeql:
+    if: github.event_name != 'schedule' || github.event.schedule == '40 5 * * 1'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c
+        with:
+          languages: go
+          build-mode: manual
+      - name: Compile the CGO and libpcap paths without cached packages
+        run: CGO_ENABLED=1 GOFLAGS=-a make build
+      - uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c
+        with:
+          output: dist/codeql
+          upload: never
+          category: /language:go
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: codeql-go
+          path: dist/codeql/*.sarif
+          if-no-files-found: error
+      - name: Check SARIF structure and security severity
+        shell: bash
+        run: python3 tests/codeql.py dist/codeql | tee -a "$GITHUB_STEP_SUMMARY"
+
+  # Do not grant write access to the job compiling contributor code. Fork PRs
+  # and Dependabot can always inspect the read-only job's SARIF artifact.
+  upload-codeql:
+    needs: codeql
+    if: >-
+      github.actor != 'dependabot[bot]' &&
+      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: codeql-go
+          path: results
+      - uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c
+        with:
+          sarif_file: results
+          category: /language:go
+          wait-for-processing: true

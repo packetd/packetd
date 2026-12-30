@@ -1,0 +1,82 @@
+name: Benchmark
+on:
+  workflow_dispatch:
+  push:
+    branches: [master, 'ci/**']
+  pull_request:
+    branches: [master]
+  schedule:
+    - cron: '30 3 * * 1'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - name: Compare both revisions on this runner using the same harness
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+        run: make benchmark-compare
+      - name: Report measurements and regression budgets
+        if: always()
+        shell: bash
+        run: |
+          {
+            echo '~~~'
+            for report in metadata allocations benchstat; do
+              if [[ -f "dist/benchmark/$report.txt" ]]; then
+                cat "dist/benchmark/$report.txt"
+              fi
+            done
+            echo '~~~'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: benchmark
+          path: dist/benchmark/*.txt
+          if-no-files-found: warn
+
+  observability:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - name: Check cardinality and measure conversion, storage, scraping and trace export
+        shell: bash
+        run: |
+          mkdir -p dist/observability
+          go test -count=1 -run '^TestGRPCSeriesBudget$' -v ./processor/roundtripstometrics | tee dist/observability/series.txt
+          make benchmark-observability | tee dist/observability/bench.txt
+          make benchmark-output | tee dist/observability/output.txt
+          go install golang.org/x/perf/cmd/benchstat@v0.0.0-20250515181355-8f5f3abfb71a
+          benchstat dist/observability/bench.txt | tee dist/observability/summary.txt
+          benchstat dist/observability/output.txt | tee dist/observability/output-summary.txt
+          test "$(grep -c '^Benchmark' dist/observability/output.txt)" = 130
+          {
+            echo '~~~'
+            cat dist/observability/{series,summary,output-summary}.txt
+            echo '~~~'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: observability-benchmark
+          path: dist/observability/
+          if-no-files-found: error

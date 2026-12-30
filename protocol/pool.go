@@ -15,7 +15,6 @@ package protocol
 
 import (
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/pkg/errors"
@@ -134,47 +133,90 @@ func NewConnPool(l4Proto socket.L4Proto, createConn CreateConnFunc, ttl *socket.
 
 // Delete 删除一个链接实例
 func (cp *connPool) Delete(st socket.Tuple) {
+	cp.delete(st, nil, time.Time{})
+}
+
+// DeleteForPacket 按关闭报文时间冻结四元组。迟到的清理不能删除已复用的新连接。
+func DeleteForPacket(pool ConnPool, conn Conn, pkt socket.L4Packet) {
+	if cp, ok := pool.(*connPool); ok {
+		cp.delete(pkt.SocketTuple(), conn, pkt.ArrivedTime())
+		return
+	}
+	pool.Delete(pkt.SocketTuple())
+}
+
+func (cp *connPool) delete(st socket.Tuple, expected Conn, at time.Time) {
 	cp.mut.Lock()
 	defer cp.mut.Unlock()
 
-	conn, ok := cp.conns[st]
-	if !ok {
+	conn := cp.getConnLocked(st)
+	if conn == nil || expected != nil && conn != expected {
 		return
 	}
 
-	// st 成对出现 也要成对删除
-	conn.Free()
-	delete(cp.conns, st)
-	delete(cp.conns, st.Mirror())
-
+	cp.releaseLocked(st, conn)
 	if cp.frozen != nil {
-		cp.frozen.Set(st)
+		cp.frozen.SetAt(st, at)
 	}
 }
 
-// GetOrCreate 获取或者创建一个链接实例
+func (cp *connPool) releaseLocked(st socket.Tuple, conn Conn) {
+	// 只保存首次看到的方向，从任一方向都可以关闭连接。
+	conn.Free()
+	delete(cp.conns, st)
+	delete(cp.conns, st.Mirror())
+}
+
+// ConnForPacket 根据报文查找或创建连接。
+func ConnForPacket(pool ConnPool, pkt socket.L4Packet, serverPort socket.Port) Conn {
+	if tcp, ok := pkt.(*socket.TCPSegment); ok {
+		if cp, ok := pool.(*connPool); ok {
+			return cp.getOrCreate(tcp.Tuple, serverPort, tcp)
+		}
+	}
+	return pool.GetOrCreate(pkt.SocketTuple(), serverPort)
+}
+
+// GetOrCreate 获取或者创建一个新链接
 func (cp *connPool) GetOrCreate(st socket.Tuple, serverPort socket.Port) Conn {
-	if cp.frozen != nil && cp.frozen.Has(st) {
-		return nil
-	}
+	return cp.getOrCreate(st, serverPort, nil)
+}
 
-	cp.mut.RLock()
-	conn := cp.getConnLocked(st)
-	cp.mut.RUnlock()
-	if conn != nil {
-		return conn
+func (cp *connPool) getOrCreate(st socket.Tuple, serverPort socket.Port, tcp *socket.TCPSegment) Conn {
+	handshake := tcp != nil && tcp.SYN
+	if !handshake {
+		cp.mut.RLock()
+		conn := cp.getConnLocked(st)
+		cp.mut.RUnlock()
+		// 不为孤立的 ACK、FIN 或 RST 新建连接。
+		if conn != nil || tcp != nil && len(tcp.Payload) == 0 {
+			return conn
+		}
 	}
-
 	cp.mut.Lock()
 	defer cp.mut.Unlock()
 
 	if conn := cp.getConnLocked(st); conn != nil {
-		return conn
+		if !handshake || !conn.IsClosed() {
+			return conn
+		}
+		// 新 SYN 可能先于旧连接的统计与清理到达。
+		cp.releaseLocked(st, conn)
 	}
-
-	conn = cp.createConn(st, serverPort)
+	if cp.conns == nil {
+		return nil
+	}
+	if cp.frozen != nil && !handshake {
+		var at time.Time
+		if tcp != nil {
+			at = tcp.Time
+		}
+		if cp.frozen.HasAt(st, at) || cp.frozen.HasAt(st.Mirror(), at) {
+			return nil
+		}
+	}
+	conn := cp.createConn(st, serverPort)
 	cp.conns[st] = conn
-	cp.conns[st.Mirror()] = conn
 	return conn
 }
 
@@ -193,21 +235,24 @@ func (cp *connPool) OnStats(f func(connstream.TupleStats)) {
 
 // Clean 清理资源 调用后请勿再次使用
 func (cp *connPool) Clean() {
+	cp.mut.Lock()
+	defer cp.mut.Unlock()
+	if cp.conns == nil {
+		return
+	}
 	if cp.frozen != nil {
 		cp.frozen.Close()
 	}
-
-	cp.mut.Lock()
-	defer cp.mut.Unlock()
-
-	for st, conn := range cp.conns {
+	for _, conn := range cp.conns {
 		conn.Free()
-		delete(cp.conns, st)
 	}
+	cp.conns = nil
 }
 
 // ActiveConns 返回活跃的 Connection 数量
 func (cp *connPool) ActiveConns() int {
+	cp.mut.RLock()
+	defer cp.mut.RUnlock()
 	return len(cp.conns)
 }
 
@@ -299,6 +344,10 @@ type socketDecoder struct {
 //
 // conn 内置 connstream.Conn 且根据传入的 CreateDecoderFunc 注册解析函数
 type L7TCPConn struct {
+	// 按连接串行处理和交付数据包，等待下游时不占用状态锁。
+	packets sync.Mutex
+	ready   []socket.RoundTrip
+
 	mut        sync.Mutex
 	conn       *connstream.Conn
 	serverPort socket.Port
@@ -306,8 +355,7 @@ type L7TCPConn struct {
 
 	l, r *socketDecoder
 
-	once     sync.Once
-	released atomic.Bool
+	released bool // 与解码器的创建、使用和释放一起由 mut 保护
 
 	createRoundTrip CreateRoundTripFunc
 	createDecoder   CreateDecoderFunc
@@ -326,39 +374,63 @@ func NewL7Conn(conn *connstream.Conn, serverPort socket.Port, matcher role.Match
 
 // IsClosed 判断链接是否已经关闭
 func (c *L7TCPConn) IsClosed() bool {
+	c.mut.Lock()
+	defer c.mut.Unlock()
 	return c.conn.IsClosed()
 }
 
 // Free 释放资源
 func (c *L7TCPConn) Free() {
-	// 确保仅释放一次资源即可
-	c.once.Do(func() {
-		c.released.Store(true)
-		if c.l != nil && c.l.d != nil {
-			c.l.d.Free()
-		}
-		if c.r != nil && c.r.d != nil {
-			c.r.d.Free()
-		}
-	})
+	c.mut.Lock()
+	defer c.mut.Unlock()
+	if c.released {
+		return
+	}
+	c.released = true
+	if c.l != nil && c.l.d != nil {
+		c.l.d.Free()
+	}
+	if c.r != nil && c.r.d != nil {
+		c.r.d.Free()
+	}
 }
 
 func (c *L7TCPConn) ActiveAt() time.Time {
+	c.mut.Lock()
+	defer c.mut.Unlock()
 	return c.conn.ActiveAt()
 }
 
 func (c *L7TCPConn) Stats() []connstream.TupleStats {
+	c.mut.Lock()
+	defer c.mut.Unlock()
 	return c.conn.Stats()
 }
 
 // OnL4Packet 处理 L4 数据包
 func (c *L7TCPConn) OnL4Packet(pkt socket.L4Packet, ch chan<- socket.RoundTrip) error {
-	if c.released.Load() {
-		return nil
+	c.packets.Lock()
+	defer c.packets.Unlock()
+	err := c.decodePacket(pkt)
+	for i, rt := range c.ready {
+		ch <- rt
+		c.ready[i] = nil
 	}
+	// 常见的单次配对复用槽位，避免多路复用峰值常驻连接。
+	if cap(c.ready) > 1 {
+		c.ready = nil
+	} else {
+		c.ready = c.ready[:0]
+	}
+	return err
+}
 
+func (c *L7TCPConn) decodePacket(pkt socket.L4Packet) error {
 	c.mut.Lock()
 	defer c.mut.Unlock()
+	if c.released {
+		return nil
+	}
 
 	d := c.getDecoder(pkt.SocketTuple())
 	err := c.conn.Write(pkt, func(r zerocopy.Reader) {
@@ -382,7 +454,7 @@ func (c *L7TCPConn) OnL4Packet(pkt socket.L4Packet, ch chan<- socket.RoundTrip) 
 			if !roundTrip.Validate() {
 				continue
 			}
-			ch <- roundTrip
+			c.ready = append(c.ready, roundTrip)
 		}
 	})
 
@@ -403,13 +475,20 @@ func (c *L7TCPConn) getDecoder(st socket.Tuple) Decoder {
 		return c.r.d
 	}
 
+	if c.l != nil && c.r != nil {
+		return nil
+	}
+	d := c.createDecoder(st, c.serverPort)
+	// Some protocols need the connection's request state to frame a reply
+	// or to cancel a stream. Both directions run under the same lock.
+	if aware, ok := d.(interface{ BindMatcher(role.Matcher) }); ok {
+		aware.BindMatcher(c.matcher)
+	}
+	s := &socketDecoder{st: st, d: d}
 	if c.l == nil {
-		c.l = &socketDecoder{st: st, d: c.createDecoder(st, c.serverPort)}
-		return c.l.d
+		c.l = s
+	} else {
+		c.r = s
 	}
-	if c.r == nil {
-		c.r = &socketDecoder{st: st, d: c.createDecoder(st, c.serverPort)}
-		return c.r.d
-	}
-	return nil
+	return d
 }

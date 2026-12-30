@@ -44,11 +44,7 @@ const (
 // NewConnPool 创建 HTTP2 协议连接池
 func NewConnPool(opts common.Options) protocol.ConnPool {
 	return protocol.NewL7TCPConnPool(
-		func() role.Matcher {
-			return role.NewListMatcher(MaxConcurrentStreams, func(req, rsp *role.Object) bool {
-				return req.Obj.(*Request).StreamID == rsp.Obj.(*Response).StreamID
-			})
-		},
+		NewStreamMatcher,
 		func(pair *role.Pair) socket.RoundTrip {
 			return &RoundTrip{
 				request:  pair.Request.Obj.(*Request),
@@ -113,5 +109,5 @@ func (rt RoundTrip) Duration() time.Duration {
 }
 
 func (rt RoundTrip) Validate() bool {
-	return rt.response.Time.After(rt.request.Time)
+	return socket.ValidRoundTripTime(rt.request.Time, rt.response.Time)
 }

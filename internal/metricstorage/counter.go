@@ -77,17 +77,20 @@ func (c *Counter) RemoveExpired() {
 	}
 }
 
-func (c *Counter) WritePrometheus(w io.Writer) {
+func (c *Counter) WritePrometheus(w io.Writer) error {
 	c.mut.RLock()
 	defer c.mut.RUnlock()
 
 	for _, inst := range c.counters {
-		WritePrometheus(w, ConstMetric{
+		if err := WritePrometheus(w, ConstMetric{
 			Name:   c.name,
 			Labels: inst.lbs,
 			Value:  inst.val,
-		})
+		}); err != nil {
+			return err
+		}
 	}
+	return nil
 }
 
 func (c *Counter) PrompbSeriess() []prompb.TimeSeries {

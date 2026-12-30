@@ -14,12 +14,13 @@
 package metricstorage
 
 import (
-	"fmt"
 	"io"
+	"strconv"
 	"sync"
 	"time"
 
 	"github.com/prometheus/prometheus/prompb"
+	"github.com/valyala/bytebufferpool"
 
 	"github.com/packetd/packetd/internal/fasttime"
 	"github.com/packetd/packetd/internal/labels"
@@ -210,16 +211,24 @@ func (s *Set) WritePrometheus(w io.Writer) {
 	defer s.mut.RUnlock()
 
 	for _, inst := range s.counters {
-		inst.WritePrometheus(w)
+		if err := inst.WritePrometheus(w); err != nil {
+			return
+		}
 	}
 	for _, inst := range s.gauges {
-		inst.WritePrometheus(w)
+		if err := inst.WritePrometheus(w); err != nil {
+			return
+		}
 	}
 	for _, inst := range s.histograms {
-		inst.WritePrometheus(w)
+		if err := inst.WritePrometheus(w); err != nil {
+			return
+		}
 	}
 	for _, inst := range s.vmHistograms {
-		inst.WritePrometheus(w)
+		if err := inst.WritePrometheus(w); err != nil {
+			return
+		}
 	}
 }
 
@@ -263,28 +272,50 @@ func (s *Set) WriteRequest() *prompb.WriteRequest {
 	}
 }
 
-func WritePrometheus(w io.Writer, metrics ...ConstMetric) {
-	for i := 0; i < len(metrics); i++ {
-		metric := metrics[i]
-		w.Write([]byte(metric.Name))
-		w.Write([]byte(`{`))
-
-		var n int
-		for _, label := range metric.Labels {
-			if n > 0 {
-				w.Write([]byte(`,`))
+// Format a complete sample before writing it. A histogram scrape may
+// produce thousands of samples sharing the same label set.
+func WritePrometheus(w io.Writer, metrics ...ConstMetric) error {
+	buf := bytebufferpool.Get()
+	defer bytebufferpool.Put(buf)
+	for _, m := range metrics {
+		line := append(buf.B[:0], m.Name...)
+		line = append(line, '{')
+		for i, label := range m.Labels {
+			if i > 0 {
+				line = append(line, ',')
 			}
-			n++
-			w.Write([]byte(label.Name))
-			w.Write([]byte(`="`))
-			w.Write([]byte(label.Value))
-			w.Write([]byte(`"`))
+			line = append(line, label.Name...)
+			line = append(line, '=', '"')
+			line = appendLabelValue(line, label.Value)
+			line = append(line, '"')
 		}
-
-		w.Write([]byte("} "))
-		w.Write([]byte(fmt.Sprintf("%f", metric.Value)))
-		w.Write([]byte("\n"))
+		line = append(line, '}', ' ')
+		line = strconv.AppendFloat(line, m.Value, 'f', 6, 64)
+		buf.B = append(line, '\n')
+		if n, err := w.Write(buf.B); err != nil {
+			return err
+		} else if n != len(buf.B) {
+			return io.ErrShortWrite
+		}
 	}
+	return nil
+}
+
+func appendLabelValue(dst []byte, s string) []byte {
+	start := 0
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c != '\\' && c != '"' && c != '\n' {
+			continue
+		}
+		dst = append(dst, s[start:i]...)
+		if c == '\n' {
+			c = 'n'
+		}
+		dst = append(dst, '\\', c)
+		start = i + 1
+	}
+	return append(dst, s[start:]...)
 }
 
 func ToPrompbTimeSeries(metrics ...ConstMetric) []prompb.TimeSeries {

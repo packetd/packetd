@@ -113,22 +113,27 @@ func (h *vmHistogram) visitNonZeroBuckets(f func(vmrange string, count uint64)) 
 	h.mu.Unlock()
 }
 
-func (h *vmHistogram) marshalTo(name string, w io.Writer) {
+func (h *vmHistogram) marshalTo(name string, w io.Writer) error {
+	var writeErr error
 	countTotal := uint64(0)
+	lbs := bucketLabels(h.lbs, "vmrange")
 	h.visitNonZeroBuckets(func(vmrange string, count uint64) {
-		WritePrometheus(w, ConstMetric{
+		lbs[len(h.lbs)].Value = vmrange
+		if writeErr != nil {
+			return
+		}
+		writeErr = WritePrometheus(w, ConstMetric{
 			Name:   name + "_bucket",
-			Labels: append(h.lbs, labels.Label{Name: "vmrange", Value: vmrange}),
+			Labels: lbs,
 			Value:  float64(count),
 		})
 		countTotal += count
 	})
 
-	if countTotal == 0 {
-		return
+	if writeErr != nil || countTotal == 0 {
+		return writeErr
 	}
-
-	WritePrometheus(w,
+	return WritePrometheus(w,
 		ConstMetric{Name: name + "_sum", Labels: h.lbs, Value: h.getSum()},
 		ConstMetric{Name: name + "_count", Labels: h.lbs, Value: float64(countTotal)},
 	)
@@ -201,13 +206,16 @@ func (h *VmHistogram) RemoveExpired() {
 	}
 }
 
-func (h *VmHistogram) WritePrometheus(w io.Writer) {
+func (h *VmHistogram) WritePrometheus(w io.Writer) error {
 	h.mut.RLock()
 	defer h.mut.RUnlock()
 
 	for _, inst := range h.histograms {
-		inst.marshalTo(h.name, w)
+		if err := inst.marshalTo(h.name, w); err != nil {
+			return err
+		}
 	}
+	return nil
 }
 
 func (h *VmHistogram) PrompbSeriess() []prompb.TimeSeries {
@@ -217,11 +225,13 @@ func (h *VmHistogram) PrompbSeriess() []prompb.TimeSeries {
 	var seriess []prompb.TimeSeries
 	for _, inst := range h.histograms {
 		var countTotal int
+		lbs := bucketLabels(inst.lbs, "vmrange")
 		inst.visitNonZeroBuckets(func(vmrange string, count uint64) {
+			lbs[len(inst.lbs)].Value = vmrange
 			tss := ToPrompbTimeSeries(
 				ConstMetric{
 					Name:   h.name + "_bucket",
-					Labels: append(inst.lbs, labels.Label{Name: "vmrange", Value: vmrange}),
+					Labels: lbs,
 					Value:  float64(count),
 				})
 			seriess = append(seriess, tss...)

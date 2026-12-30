@@ -14,7 +14,9 @@
 package pgrpc
 
 import (
+	"maps"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -40,12 +42,12 @@ const (
 
 // NewConnPool 创建 GRPC 协议连接池
 func NewConnPool(opts common.Options) protocol.ConnPool {
+	// 各连接可能并行创建解码器，避免写入调用方共享的配置。
+	decoderOpts := common.NewOptions()
+	maps.Copy(decoderOpts, opts)
+	decoderOpts.Merge(phttp2.OptTrailerKeys, []string{trailersGrpcStatus, trailersGrpcMessage})
 	return protocol.NewL7TCPConnPool(
-		func() role.Matcher {
-			return role.NewListMatcher(phttp2.MaxConcurrentStreams, func(req, rsp *role.Object) bool {
-				return req.Obj.(*phttp2.Request).StreamID == rsp.Obj.(*phttp2.Response).StreamID
-			})
-		},
+		phttp2.NewStreamMatcher,
 		func(pair *role.Pair) socket.RoundTrip {
 			return &RoundTrip{
 				request:  fromHTTP2Request(pair.Request.Obj.(*phttp2.Request)),
@@ -53,8 +55,7 @@ func NewConnPool(opts common.Options) protocol.ConnPool {
 			}
 		},
 		func(st socket.Tuple, serverPort socket.Port) protocol.Decoder {
-			opts.Merge(phttp2.OptTrailerKeys, []string{trailersGrpcStatus, trailersGrpcMessage})
-			return phttp2.NewDecoder(st, serverPort, opts)
+			return phttp2.NewDecoder(st, serverPort, decoderOpts)
 		},
 	)
 }
@@ -90,26 +91,54 @@ func fromHTTP2Request(req *phttp2.Request) *Request {
 
 // Response GRPC 响应
 type Response struct {
-	StreamID uint32
-	Host     string
-	Port     uint16
-	Proto    string
-	Status   string
-	Metadata http.Header
-	Size     int
-	Time     time.Time
+	StreamID       uint32
+	Host           string
+	Port           uint16
+	Proto          string
+	Status         string
+	GRPCStatusCode int
+	Metadata       http.Header
+	Size           int
+	Time           time.Time
 }
 
 func fromHTTP2Response(rsp *phttp2.Response) *Response {
 	return &Response{
-		StreamID: rsp.StreamID,
-		Host:     rsp.Host,
-		Port:     rsp.Port,
-		Proto:    PROTO,
-		Status:   rsp.Status,
-		Metadata: rsp.Header,
-		Size:     rsp.Size,
-		Time:     rsp.Time,
+		StreamID:       rsp.StreamID,
+		Host:           rsp.Host,
+		Port:           rsp.Port,
+		Proto:          PROTO,
+		Status:         rsp.Status,
+		GRPCStatusCode: grpcStatusCode(rsp.Status, rsp.Header.Get("Grpc-Status")),
+		Metadata:       rsp.Header,
+		Size:           rsp.Size,
+		Time:           rsp.Time,
+	}
+}
+
+// A gRPC status takes precedence over HTTP. A missing status on HTTP 200
+// is UNKNOWN, not OK. See grpc/doc/http-grpc-status-mapping.md.
+func grpcStatusCode(httpStatus, code string) int {
+	if code != "" {
+		n, err := strconv.ParseUint(code, 10, 8)
+		if err == nil && n <= 16 {
+			return int(n)
+		}
+		return 2
+	}
+	switch httpStatus {
+	case "400":
+		return 13
+	case "401":
+		return 16
+	case "403":
+		return 7
+	case "404":
+		return 12
+	case "429", "502", "503", "504":
+		return 14
+	default:
+		return 2
 	}
 }
 
@@ -140,5 +169,5 @@ func (rt RoundTrip) Duration() time.Duration {
 }
 
 func (rt RoundTrip) Validate() bool {
-	return rt.response.Time.After(rt.request.Time)
+	return socket.ValidRoundTripTime(rt.request.Time, rt.response.Time)
 }

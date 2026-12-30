@@ -233,6 +233,7 @@ func L7ProtoBased(l7 L7Proto) (L4Proto, bool) {
 
 // L7Ports 应用层端口列表
 type L7Ports struct {
+	Host  string
 	Ports []Port
 	Proto L7Proto
 }

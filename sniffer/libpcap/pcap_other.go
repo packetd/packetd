@@ -16,15 +16,11 @@
 package libpcap
 
 import (
-	"context"
 	"fmt"
 	"net"
 	"regexp"
-	"sync"
 	"time"
 
-	"github.com/gopacket/gopacket"
-	"github.com/gopacket/gopacket/layers"
 	"github.com/gopacket/gopacket/pcap"
 	"github.com/pkg/errors"
 
@@ -33,78 +29,34 @@ import (
 	"github.com/packetd/packetd/sniffer"
 )
 
-func init() {
-	sniffer.Register(New, Name, "")
-}
-
 type handler struct {
-	name   string
-	handle *pcap.Handle
+	name string
+	pcapReader
 }
 
-type pcapSniffer struct {
-	ctx        context.Context
-	cancel     context.CancelFunc
-	conf       *sniffer.Config
-	handlers   []*handler
-	wg         sync.WaitGroup
-	onL4Packet sniffer.OnL4Packet
-}
-
-func (ps *pcapSniffer) Name() string {
-	return Name
-}
-
-func (ps *pcapSniffer) SetOnL4Packet(f sniffer.OnL4Packet) {
-	ps.onL4Packet = f
-}
-
-func (ps *pcapSniffer) L7Ports() []socket.L7Ports {
-	return ps.conf.Protocols.L7Ports()
-}
-
-func New(conf *sniffer.Config) (sniffer.Sniffer, error) {
-	snif := &pcapSniffer{
-		conf: conf,
-	}
-
-	snif.ctx, snif.cancel = context.WithCancel(context.Background())
-	if err := snif.makeHandlers(); err != nil {
-		return nil, err
-	}
-
-	for _, h := range snif.handlers {
-		go snif.listen(h)
-	}
-
-	return snif, nil
-}
-
-// makeHandlers 创建设备监听句柄
-//
-// TODO(mando): 非 linux 系统不支持 'any' 网卡 即启动时就已经决定了使用的设备
-// 后续不再更新 因此这里需要有一个 watch/poll 机制来保证新增的设备能被处理
+// 非 Linux 系统仅在启动时确定网卡列表。
 func (ps *pcapSniffer) makeHandlers() error {
-	ifaces, err := filterInterfaces(ps.conf.Ifaces)
+	conf := ps.conf.Load()
+	ifaces, err := filterInterfaces(conf.Ifaces)
 	if err != nil {
 		return err
 	}
 
-	bpfFilter, err := ps.conf.Protocols.CompileBPFFilter()
+	bpfFilter, err := conf.Protocols.CompileBPFFilter()
 	if err != nil {
 		return err
 	}
 
-	if len(ps.conf.File) > 0 {
-		tp, err := makeFileHandle(ps.conf.File, bpfFilter)
+	if len(conf.File) > 0 {
+		tp, err := makeFileHandle(conf.File, bpfFilter)
 		if err != nil {
 			return err
 		}
 		ps.handlers = append(ps.handlers, &handler{
-			name:   fmt.Sprintf("pcap.file: %s", ps.conf.File),
-			handle: tp,
+			name:       fmt.Sprintf("pcap.file: %s", conf.File),
+			pcapReader: pcapReader{handle: tp},
 		})
-		logger.Infof("sniffer add pcap file (%s)", ps.conf.File)
+		logger.Infof("sniffer add pcap file (%s)", conf.File)
 		return nil
 	}
 
@@ -116,8 +68,8 @@ func (ps *pcapSniffer) makeHandlers() error {
 		}
 
 		ps.handlers = append(ps.handlers, &handler{
-			name:   fmt.Sprintf("pcap.device: %s", iface.Name),
-			handle: tp,
+			name:       fmt.Sprintf("pcap.device: %s", iface.Name),
+			pcapReader: pcapReader{handle: tp},
 		})
 		logger.Infof("sniffer add device (%s), address=%v", iface.Name, ifaceAddress(iface))
 	}
@@ -129,7 +81,7 @@ func (ps *pcapSniffer) makeHandlers() error {
 }
 
 func (ps *pcapSniffer) getHandle(device, bpfFilter string) (*pcap.Handle, error) {
-	handle, err := pcap.OpenLive(device, socket.MaxIPV6PacketSize, !ps.conf.NoPromisc, pcap.BlockForever)
+	handle, err := pcap.OpenLive(device, socket.MaxIPV6PacketSize, !ps.conf.Load().NoPromisc, 10*time.Millisecond)
 	if err != nil {
 		return nil, err
 	}
@@ -143,63 +95,21 @@ func (ps *pcapSniffer) getHandle(device, bpfFilter string) (*pcap.Handle, error)
 	return handle, nil
 }
 
-func (ps *pcapSniffer) parsePacket(packet gopacket.Packet) {
-	payload, lyr, next, err := sniffer.DecodeIPLayer(packet.Data(), sniffer.IPVPicker(ps.conf.IPVersion))
-	if err != nil {
-		return
-	}
-
-	switch next {
-	case layers.LayerTypeTCP:
-		var tcpPkt layers.TCP
-		err := tcpPkt.DecodeFromBytes(payload, gopacket.NilDecodeFeedback)
-		if err != nil {
-			return
-		}
-		if l4pkt := sniffer.ParseTCPPacket(time.Now(), lyr, &tcpPkt); l4pkt != nil {
-			if ps.onL4Packet != nil {
-				ps.onL4Packet(l4pkt)
-			}
-		}
-
-	case layers.LayerTypeUDP:
-		var udpPkt layers.UDP
-		err := udpPkt.DecodeFromBytes(payload, gopacket.NilDecodeFeedback)
-		if err != nil {
-			return
-		}
-		if l4pkt := sniffer.ParseUDPDatagram(time.Now(), lyr, &udpPkt); l4pkt != nil {
-			if ps.onL4Packet != nil {
-				ps.onL4Packet(l4pkt)
-			}
-		}
-	}
-}
-
 func (ps *pcapSniffer) listen(ph *handler) {
-	ps.wg.Add(1)
-	defer ps.wg.Done()
-
-	packetSource := gopacket.NewPacketSource(ph.handle, ph.handle.LinkType())
-	packetSource.Lazy = true
-	packetSource.NoCopy = true
-
-	for {
-		select {
-		case packet, ok := <-packetSource.Packets():
-			if !ok {
-				logger.Infof("pcap handle (%s) closed", ph.name)
-				return
-			}
-			ps.parsePacket(packet)
-		}
-	}
+	ps.readPCAP(ph.name, &ph.pcapReader)
 }
 
 func (ps *pcapSniffer) Stats() []sniffer.Stats {
+	ps.mu.Lock()
+	defer ps.mu.Unlock()
+	if ps.ctx.Err() != nil {
+		return nil
+	}
 	lst := make([]sniffer.Stats, 0, len(ps.handlers))
 	for _, ph := range ps.handlers {
+		ph.mu.Lock()
 		stats, err := ph.handle.Stats()
+		ph.mu.Unlock()
 		if err != nil {
 			continue
 		}
@@ -212,25 +122,11 @@ func (ps *pcapSniffer) Stats() []sniffer.Stats {
 	return lst
 }
 
-func (ps *pcapSniffer) Reload(conf *sniffer.Config) error {
-	bpfFilter, err := conf.Protocols.CompileBPFFilter()
-	if err != nil {
-		return err
-	}
-	for _, h := range ps.handlers {
-		if err := h.handle.SetBPFFilter(bpfFilter); err != nil {
-			return err
-		}
-	}
-	ps.conf = conf
-	return nil
-}
-
-func (ps *pcapSniffer) Close() {
+func (ps *pcapSniffer) closeHandlers() {
+	ps.wg.Wait()
 	for _, h := range ps.handlers {
 		h.handle.Close()
 	}
-	ps.wg.Wait()
 }
 
 // filterInterfaces 过滤指定网卡

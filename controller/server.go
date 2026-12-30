@@ -14,13 +14,14 @@
 package controller
 
 import (
+	"context"
+	"io"
 	"net/http"
 	"strconv"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 
-	"github.com/packetd/packetd/connstream"
 	"github.com/packetd/packetd/internal/sigs"
 	"github.com/packetd/packetd/logger"
 )
@@ -48,23 +49,25 @@ func (c *Controller) routeMetrics(w http.ResponseWriter, r *http.Request) {
 }
 
 func (c *Controller) routeProtoMetrics(w http.ResponseWriter, r *http.Request) {
-	c.pps.RangePoolStats(func(stats connstream.TupleStats) {
-		c.updatePoolStats(stats)
+	c.svr.ServeSnapshot(w, r, func(dst io.Writer) {
+		if c.cfg.Layer4Metrics.Enabled {
+			c.pps.RangePoolStats(c.updatePoolStats)
+		}
+		c.updateActivePoolConns(c.pps.ActivePoolConns())
+		c.metricsStorage.WritePrometheus(dst)
 	})
-	c.updateActivePoolConns(c.pps.ActivePoolConns())
-	c.metricsStorage.WritePrometheus(w)
 }
 
 func (c *Controller) routeLogger(w http.ResponseWriter, r *http.Request) {
 	level := r.FormValue("level")
 	logger.SetLoggerLevel(level)
-	w.Write([]byte(`{"status": "success"}`))
+	_, _ = w.Write([]byte(`{"status": "success"}`))
 }
 
 func (c *Controller) recordReload(w http.ResponseWriter, r *http.Request) {
 	if err := sigs.SelfReload(); err != nil {
 		w.WriteHeader(http.StatusInternalServerError)
-		w.Write([]byte(err.Error()))
+		_, _ = w.Write([]byte(err.Error()))
 		return
 	}
 }
@@ -87,17 +90,29 @@ func (c *Controller) routeWatch(w http.ResponseWriter, r *http.Request) {
 		timeout = time.Second * 5
 	}
 
-	queue := c.rtBus.Subscribe(10)
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+	stop := context.AfterFunc(c.ctx, cancel)
+	defer stop()
+	queue := c.rtBus.TrySubscribe(10, 64)
+	if queue == nil {
+		http.Error(w, "watch subscriber limit reached", http.StatusServiceUnavailable)
+		return
+	}
 	defer c.rtBus.Unsubscribe(queue)
 
 	for i := 0; i < maxMessage; i++ {
-		data, ok := queue.PopTimeout(timeout)
+		data, ok := queue.PopContext(ctx, timeout)
 		if !ok {
 			return
 		}
 
-		w.Write(data.([]byte))
-		w.Write([]byte{'\n'})
+		if _, err := w.Write(data.([]byte)); err != nil {
+			return
+		}
+		if _, err := w.Write([]byte{'\n'}); err != nil {
+			return
+		}
 		flusher.Flush()
 	}
 }

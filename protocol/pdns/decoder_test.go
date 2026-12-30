@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"golang.org/x/net/dns/dnsmessage"
 
 	"github.com/packetd/packetd/common"
@@ -25,14 +26,16 @@ import (
 	"github.com/packetd/packetd/internal/zerocopy"
 )
 
-func buildQuestionMessage(q dnsmessage.Question) []byte {
+func buildQuestionMessage(t *testing.T, q dnsmessage.Question) []byte {
+	t.Helper()
 	builder := dnsmessage.NewBuilder(nil, dnsmessage.Header{
 		ID:    0x01,
 		RCode: dnsmessage.RCodeSuccess,
 	})
-	_ = builder.StartQuestions()
-	_ = builder.Question(q)
-	msg, _ := builder.Finish()
+	require.NoError(t, builder.StartQuestions())
+	require.NoError(t, builder.Question(q))
+	msg, err := builder.Finish()
+	require.NoError(t, err)
 	return msg
 }
 
@@ -44,7 +47,7 @@ func TestDecodeRequest(t *testing.T) {
 	}{
 		{
 			name: "A Query",
-			input: buildQuestionMessage(dnsmessage.Question{
+			input: buildQuestionMessage(t, dnsmessage.Question{
 				Name:  dnsmessage.MustNewName("example.com."),
 				Type:  dnsmessage.TypeA,
 				Class: dnsmessage.ClassINET,
@@ -62,7 +65,7 @@ func TestDecodeRequest(t *testing.T) {
 		},
 		{
 			name: "AAAA Query",
-			input: buildQuestionMessage(dnsmessage.Question{
+			input: buildQuestionMessage(t, dnsmessage.Question{
 				Name:  dnsmessage.MustNewName("ipv6.example.com."),
 				Type:  dnsmessage.TypeAAAA,
 				Class: dnsmessage.ClassINET,
@@ -80,7 +83,7 @@ func TestDecodeRequest(t *testing.T) {
 		},
 		{
 			name: "MX Query",
-			input: buildQuestionMessage(dnsmessage.Question{
+			input: buildQuestionMessage(t, dnsmessage.Question{
 				Name:  dnsmessage.MustNewName("mail.example.com."),
 				Type:  dnsmessage.TypeMX,
 				Class: dnsmessage.ClassINET,
@@ -98,7 +101,7 @@ func TestDecodeRequest(t *testing.T) {
 		},
 		{
 			name: "PTR Query",
-			input: buildQuestionMessage(dnsmessage.Question{
+			input: buildQuestionMessage(t, dnsmessage.Question{
 				Name:  dnsmessage.MustNewName("1.1.168.192.in-addr.arpa."),
 				Type:  dnsmessage.TypePTR,
 				Class: dnsmessage.ClassINET,
@@ -547,5 +550,25 @@ func TestDecodeFailed(t *testing.T) {
 			objs, _ := d.Decode(zerocopy.NewBuffer(tt.input), t0)
 			assert.Empty(t, objs)
 		})
+	}
+}
+
+func TestDatagramIsolation(t *testing.T) {
+	d := NewDecoder(socket.Tuple{}, 0, common.NewOptions())
+	defer d.Free()
+	q := buildQuestionMessage(t, dnsmessage.Question{Name: dnsmessage.MustNewName("demo.test."), Type: dnsmessage.TypeA, Class: dnsmessage.ClassINET})
+	// An unknown answer declares four bytes but carries none.
+	truncated := []byte{0, 1, 128, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0xff, 0xfe, 0, 1, 0, 0, 0, 0, 0, 4}
+	_, err := d.Decode(zerocopy.NewBuffer(truncated), time.Time{})
+	assert.Error(t, err)
+	for _, data := range [][]byte{q, make([]byte, 12)} {
+		rows, err := d.Decode(zerocopy.NewBuffer(data), time.Time{})
+		require.NoError(t, err)
+		require.Len(t, rows, 1)
+		req := rows[0].Obj.(*Request)
+		assert.Equal(t, len(data), req.Size)
+		if len(data) == 12 {
+			assert.Empty(t, req.Message.QuestionSec.Name)
+		}
 	}
 }

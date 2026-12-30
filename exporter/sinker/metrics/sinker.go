@@ -16,16 +16,27 @@ package metrics
 import (
 	"bytes"
 	"context"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
+	"net/url"
+	"time"
 
 	"github.com/gogo/protobuf/proto"
 	"github.com/golang/snappy"
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/promauto"
 
 	"github.com/packetd/packetd/common"
 	"github.com/packetd/packetd/exporter"
-	"github.com/packetd/packetd/logger"
+	"github.com/packetd/packetd/exporter/sinker/internal/httpretry"
 )
+
+var writeAttempts = promauto.NewCounterVec(prometheus.CounterOpts{
+	Namespace: common.App, Name: "remote_write_attempts_total",
+	Help: "Remote write HTTP attempts, including retries, by outcome.",
+}, []string{"result"})
 
 func init() {
 	exporter.Register(common.RecordMetrics, New)
@@ -46,7 +57,7 @@ func New(conf exporter.Config) (exporter.Sinker, error) {
 	}
 
 	cli := &http.Client{
-		Timeout: cfg.Timeout,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		Transport: &http.Transport{
 			MaxIdleConnsPerHost: 10,
 		},
@@ -80,32 +91,74 @@ func (s *Sinker) Sink(data any) error {
 	defer cancel()
 
 	compressed := snappy.Encode(nil, b)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.cfg.Endpoint, bytes.NewBuffer(compressed))
-	if err != nil {
-		return err
+	// Send a single immutable snapshot. Exhaustion never queues stale snapshots.
+	const maxRetries = 2
+	for attempt := 0; ; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		status, after, err := s.post(ctx, compressed)
+		if err != nil {
+			writeAttempts.WithLabelValues("transport_error").Inc()
+			return err
+		}
+		switch {
+		case status >= 200 && status < 300:
+			writeAttempts.WithLabelValues("accepted").Inc()
+			return nil
+		case status == http.StatusTooManyRequests:
+			writeAttempts.WithLabelValues("rate_limited").Inc()
+		case status >= 500 && status < 600:
+			writeAttempts.WithLabelValues("server_error").Inc()
+		default:
+			writeAttempts.WithLabelValues("rejected").Inc()
+			return fmt.Errorf("remote write returned HTTP %d", status)
+		}
+		if attempt >= maxRetries {
+			return fmt.Errorf("remote write returned HTTP %d after %d attempts", status, attempt+1)
+		}
+		if err := httpretry.Wait(ctx, attempt, after); err != nil {
+			return err
+		}
 	}
-	req.Header.Add("Content-Encoding", "snappy")
+}
+
+func (s *Sinker) post(ctx context.Context, compressed []byte) (int, time.Duration, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.cfg.Endpoint, bytes.NewReader(compressed))
+	if err != nil {
+		return 0, 0, errors.New("invalid remote write endpoint")
+	}
+	for k, v := range s.cfg.Header {
+		req.Header.Set(k, v)
+	}
+	req.Header.Set("Content-Encoding", "snappy")
 	req.Header.Set("Content-Type", "application/x-protobuf")
 	req.Header.Set("X-Prometheus-Remote-Write-Version", "0.1.0")
 
-	for k, v := range s.cfg.Header {
-		req.Header.Add(k, v)
-	}
-
 	rsp, err := s.cli.Do(req)
 	if err != nil {
-		return err
+		if ctx.Err() != nil {
+			return 0, 0, ctx.Err()
+		}
+		var u *url.Error
+		if errors.As(err, &u) {
+			err = u.Err
+		}
+		return 0, 0, err
 	}
-
-	if rsp.StatusCode >= 400 && rsp.StatusCode < 500 {
-		logger.Warnf("failed to sink metrics, status_code: %d", rsp.StatusCode)
+	// The response body isn't a receipt. Bound the drain for connection reuse.
+	_, readErr := io.Copy(io.Discard, io.LimitReader(rsp.Body, 64<<10))
+	closeErr := rsp.Body.Close()
+	if ctx.Err() != nil {
+		return 0, 0, ctx.Err()
 	}
-
-	io.Copy(io.Discard, rsp.Body)
-	defer rsp.Body.Close()
-	return nil
+	if rsp.StatusCode >= 200 && rsp.StatusCode < 300 {
+		return rsp.StatusCode, 0, errors.Join(readErr, closeErr)
+	}
+	return rsp.StatusCode, httpretry.After(rsp.Header.Get("Retry-After"), time.Now()), nil
 }
 
 func (s *Sinker) Close() {
 	s.cancel()
+	s.cli.CloseIdleConnections()
 }

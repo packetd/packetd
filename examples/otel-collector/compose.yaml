@@ -1,0 +1,26 @@
+# Standalone two-hop demo. Only loopback ports are published to the host.
+x-common: &common
+  image: otel/opentelemetry-collector-contrib:0.167.0@sha256:f563e1c93442c64c14b6922c9ec92ef611b74af509987e17014e685d64f2b8d0
+  user: "${PACKETD_OTEL_USER:-10001:10001}"
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  command: ["--config=/etc/packetd.yaml"]
+
+services:
+  collector:
+    <<: *common
+    environment:
+      QUEUE_REQUESTS: "${PACKETD_QUEUE_REQUESTS:-1024}"
+    ports:
+      - "127.0.0.1:${PACKETD_OTLP_PORT-4318}:4318"
+      - "127.0.0.1:${PACKETD_TELEMETRY_PORT-8888}:8888"
+    volumes:
+      - ./collector.yaml:/etc/packetd.yaml:ro
+      - ${PACKETD_OTEL_DIR:?set PACKETD_OTEL_DIR}/queue:/data:${PACKETD_QUEUE_ACCESS:-rw}
+
+  backend:
+    <<: *common
+    volumes:
+      - ./backend.yaml:/etc/packetd.yaml:ro
+      - ${PACKETD_OTEL_DIR:?set PACKETD_OTEL_DIR}/backend:/data:rw

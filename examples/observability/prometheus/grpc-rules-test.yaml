@@ -1,0 +1,98 @@
+rule_files:
+  - grpc-rules.yaml
+evaluation_interval: 1m
+tests:
+  - name: Mixed HTTP legacy and RPC labels, HTTP 200 with permission denied
+    interval: 1m
+    input_series:
+      - series: 'grpc_requests_total{job="prod",instance="new",service="demo.Check",status_code="200",grpc_status_code="0",http_status_code="200"}'
+        values: '0+5400x40'
+      - series: 'grpc_requests_total{job="prod",instance="new",service="demo.Check",status_code="200",grpc_status_code="7",http_status_code="200"}'
+        values: '0+600x40'
+      - series: 'grpc_requests_total{job="prod",instance="old",status_code="200"}'
+        values: '0+6000x40'
+    promql_expr_test:
+      - expr: job_service:packetd_grpc_non_ok:ratio5m
+        eval_time: 10m
+        exp_samples:
+          - labels: 'job_service:packetd_grpc_non_ok:ratio5m{job="prod",service="demo.Check"}'
+            value: 0.1
+      - expr: job:packetd_grpc_status_coverage:ratio5m
+        eval_time: 10m
+        exp_samples:
+          - labels: 'job:packetd_grpc_status_coverage:ratio5m{job="prod"}'
+            value: 0.5
+      - expr: job_service:packetd_grpc_http_errors:rate5m
+        eval_time: 10m
+        exp_samples:
+          - labels: 'job_service:packetd_grpc_http_errors:rate5m{job="prod",service="demo.Check"}'
+            value: 0
+    alert_rule_test:
+      - alertname: PacketdGRPCNonOKHigh
+        eval_time: 5m
+        exp_alerts: []
+      - alertname: PacketdGRPCNonOKHigh
+        eval_time: 20m
+        exp_alerts:
+          - exp_labels: {job: prod, service: demo.Check, severity: warning}
+            exp_annotations:
+              summary: 'Non-OK gRPC calls exceed 5% for prod / demo.Check'
+      - alertname: PacketdGRPCStatusCoverageLow
+        eval_time: 35m
+        exp_alerts:
+          - exp_labels: {job: prod, severity: warning}
+            exp_annotations:
+              summary: 'Less than 99% of gRPC traffic has explicit status labels for prod'
+  - name: OK only, no traffic, legacy only, low traffic and counter reset
+    interval: 1m
+    input_series:
+      - series: 'grpc_requests_total{job="ok",service="a",grpc_status_code="0"}'
+        values: '0+120x6 0+120x34'
+      - series: 'grpc_requests_total{job="idle",service="a",grpc_status_code="7"}'
+        values: '0+0x40'
+      - series: 'grpc_requests_total{job="old",status_code="500"}'
+        values: '0+120x40'
+      - series: 'grpc_requests_total{job="rare",service="b",grpc_status_code="2",http_status_code="200"}'
+        values: '0+6x40'
+    promql_expr_test:
+      - expr: job_service:packetd_grpc_non_ok:ratio5m
+        eval_time: 9m
+        exp_samples:
+          - labels: 'job_service:packetd_grpc_non_ok:ratio5m{job="ok",service="a"}'
+            value: 0
+          - labels: 'job_service:packetd_grpc_non_ok:ratio5m{job="rare",service="b"}'
+            value: 1
+      - expr: job:packetd_grpc_status_coverage:ratio5m{job="old"}
+        eval_time: 10m
+        exp_samples:
+          - labels: 'job:packetd_grpc_status_coverage:ratio5m{job="old"}'
+            value: 0
+      - expr: job_service:packetd_grpc_unknown:rate5m{job="rare"}
+        eval_time: 10m
+        exp_samples:
+          - labels: 'job_service:packetd_grpc_unknown:rate5m{job="rare",service="b"}'
+            value: 0.1
+    alert_rule_test:
+      - alertname: PacketdGRPCNonOKHigh
+        eval_time: 20m
+        exp_alerts: []
+  - name: Transport failure and valid upper status boundary
+    interval: 1m
+    input_series:
+      - series: 'grpc_requests_total{job="prod",service="a",grpc_status_code="14",http_status_code="503"}'
+        values: '0+60x10'
+      - series: 'grpc_requests_total{job="prod",service="a",grpc_status_code="16",http_status_code="200"}'
+        values: '0+60x10'
+      - series: 'grpc_requests_total{job="prod",service="a",grpc_status_code="17"}'
+        values: '0+60x10'
+    promql_expr_test:
+      - expr: job_service:packetd_grpc_http_errors:rate5m
+        eval_time: 10m
+        exp_samples:
+          - labels: 'job_service:packetd_grpc_http_errors:rate5m{job="prod",service="a"}'
+            value: 1
+      - expr: job_service:packetd_grpc_non_ok:rate5m
+        eval_time: 10m
+        exp_samples:
+          - labels: 'job_service:packetd_grpc_non_ok:rate5m{job="prod",service="a"}'
+            value: 2

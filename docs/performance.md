@@ -4,6 +4,9 @@
 
 benchmark 代码位于 [packetd-benchmark](https://github.com/packetd/packetd-benchmark)。
 
+如需单独比较协议解码和请求配对的耗时与分配量，运行 `make benchmark-compare`。
+场景和统计口径见[协议性能对照](testing.md#协议性能对照)。下文的网卡压测数据衡量完整采集路径。
+
 压测环境
 
 * CPU: 4C
@@ -262,7 +265,7 @@ Redis 的 get/set 压测是对单一 key 进行更新或者读取，测试主要
 
 gRPC 请求在 workers 数达大于 100 时 `blockNum: 16` buffer 区已经不够用，调高至 `blockNum: 64` 会有所缓解。
 
-gRPC 依赖 HTTP2 decoder 实现，所以仅压测 gRPC 即可。
+下表通过 gRPC 压测共享的 HTTP/2 解码路径。仓库内的协议基准会分别测量 HTTP/2 和 gRPC，覆盖尾部字段处理及多流配对。
 
 | REQUEST | WORKERS | BODYSIZE | ELAPSED | QPS | BPS | PROTO (REQUEST) | PROTO (PERCENT) | CPU (CORE) | MEMORY (MB) |
 | ------- | ------- | -------- | ------- | --- | --- |-----------------|-----------------| ---------- | ----------- |

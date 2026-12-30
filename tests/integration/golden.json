@@ -1,0 +1,7 @@
+{
+  "http": {"Request.Method":"GET","Request.Path":"/probe","Response.StatusCode":200,"Response.Size":4},
+  "http2": {"Request.StreamID":1,"Request.Method":"GET","Request.Path":"/health","Response.StreamID":1,"Response.Status":"204","Response.Size":10},
+  "grpc": {"Request.StreamID":1,"Request.Service":"demo.Health.Check","Request.Target":"demo.test","Response.StreamID":1,"Response.Status":"200","Response.GRPCStatusCode":7,"Response.Metadata.Content-Type":["application/grpc"],"Response.Metadata.Grpc-Status":["7"],"Response.Metadata.Grpc-Message":["denied"]},
+  "redis": {"Request.Command":"GET","Response.DataType":"BulkStrings","Response.Size":4},
+  "dns": {"Request.Message.Header.ID":4660,"Response.Message.Header.Status":"NameError"}
+}

@@ -20,25 +20,24 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/pkg/errors"
 	"github.com/spf13/cobra"
 
 	"github.com/packetd/packetd/confengine"
-	"github.com/packetd/packetd/controller"
-	"github.com/packetd/packetd/internal/sigs"
+	"github.com/packetd/packetd/exporter"
 )
 
 type watchCmdConfig struct {
-	Console          bool
-	File             string
-	Ifaces           string
-	IPVersion        string
-	NoPromisc        bool
-	RoundtripFile    string
-	RoundtripSize    int
-	RoundtripBackups int
-	Protocols        []string
+	Console         bool
+	File            string
+	Ifaces          string
+	IPVersion       string
+	NoPromisc       bool
+	Output          exporter.RoundTripsConfig
+	Protocols       []string
+	ShutdownTimeout time.Duration
 }
 
 type protoConfig struct {
@@ -77,7 +76,12 @@ func (c *watchCmdConfig) decodeProtoConfig() ([]protoConfig, error) {
 }
 
 func (c *watchCmdConfig) Yaml() ([]byte, error) {
+	output := c.Output
+	if err := output.Validate(); err != nil {
+		return nil, err
+	}
 	text := `
+shutdownTimeout: {{ .ShutdownTimeout }}
 controller:
 processor:
 pipeline:
@@ -109,9 +113,15 @@ exporter:
   roundtrips:
     enabled: true
     console: {{ .Console }}
-    filename: {{ .RoundtripFile }}
-    maxSize: {{ .RoundtripSize }}
-    maxBackups: {{ .RoundtripBackups }}
+    filename: {{ .Output.Filename }}
+    maxSize: {{ .Output.MaxSize }}
+    maxBackups: {{ .Output.MaxBackups }}
+    async: {{ .Output.Async }}
+    queueSize: {{ .Output.QueueSize }}
+    maxQueueBytes: {{ .Output.MaxQueueBytes }}
+    queueFullPolicy: {{ .Output.QueueFullPolicy }}
+    batchSize: {{ .Output.BatchSize }}
+    flushInterval: {{ .Output.FlushInterval }}
     maxAge: 7
 `
 
@@ -130,15 +140,14 @@ exporter:
 
 	var buf bytes.Buffer
 	err = tpl.Execute(&buf, map[string]interface{}{
-		"File":             c.File,
-		"Console":          c.Console,
-		"Ifaces":           c.Ifaces,
-		"IPVersion":        c.IPVersion,
-		"NoPromisc":        c.NoPromisc,
-		"Protos":           ports,
-		"RoundtripFile":    c.RoundtripFile,
-		"RoundtripSize":    c.RoundtripSize,
-		"RoundtripBackups": c.RoundtripBackups,
+		"File":            c.File,
+		"Console":         c.Console,
+		"Ifaces":          c.Ifaces,
+		"IPVersion":       c.IPVersion,
+		"NoPromisc":       c.NoPromisc,
+		"Protos":          ports,
+		"Output":          output,
+		"ShutdownTimeout": c.ShutdownTimeout,
 	})
 	return buf.Bytes(), err
 }
@@ -161,32 +170,30 @@ var watchCmd = &cobra.Command{
 			os.Exit(1)
 		}
 
-		ctr, err := controller.New(cfg, "")
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "failed to create controller: %v\n"+
-				"Note: This operation may requires root privileges (try running with 'sudo')\n", err)
+		if err := runCapture(cfg, ""); err != nil {
+			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
-		if err := ctr.Start(); err != nil {
-			fmt.Fprintf(os.Stderr, "failed to start controller: %v\n", err)
-			os.Exit(1)
-		}
-
-		<-sigs.Terminate()
-		ctr.Stop()
 	},
 	Example: "# packetd watch --proto 'http;80,8080' --proto 'dns;53;127.0.0.1' --ifaces any --console",
 }
 
 func init() {
+	watchCmd.Flags().DurationVar(&watchConfig.ShutdownTimeout, "shutdown-timeout", 0, "Maximum time to drain after SIGINT or SIGTERM (0 waits indefinitely)")
 	watchCmd.Flags().BoolVar(&watchConfig.Console, "console", false, "Enable console logging")
 	watchCmd.Flags().BoolVar(&watchConfig.NoPromisc, "no-promisc", false, "Don't put the interface into promiscuous mode")
 	watchCmd.Flags().StringVar(&watchConfig.File, "pcap-file", "", "Path to pcap file to read from")
 	watchCmd.Flags().StringVar(&watchConfig.Ifaces, "ifaces", "any", "Network interfaces to monitor (supports regex), 'any' for all interfaces")
 	watchCmd.Flags().StringArrayVar(&watchConfig.Protocols, "proto", nil, "Protocols to capture in 'protocol;ports[;host]' format, multiple protocols supported")
 	watchCmd.Flags().StringVar(&watchConfig.IPVersion, "ipv", "", "Filter by IP version [v4|v6]. Defaults to both")
-	watchCmd.Flags().StringVar(&watchConfig.RoundtripFile, "roundtrips.file", "packetd.roundtrips", "Path to roundtrips file")
-	watchCmd.Flags().IntVar(&watchConfig.RoundtripSize, "roundtrips.size", 100, "Maximum size of roundtrips file in MB")
-	watchCmd.Flags().IntVar(&watchConfig.RoundtripBackups, "roundtrips.backups", 10, "Maximum number of old roundtrips files to retain")
+	watchCmd.Flags().StringVar(&watchConfig.Output.Filename, "roundtrips.file", "packetd.roundtrips", "Path to roundtrips file")
+	watchCmd.Flags().IntVar(&watchConfig.Output.MaxSize, "roundtrips.size", 100, "Maximum size of roundtrips file in MB")
+	watchCmd.Flags().IntVar(&watchConfig.Output.MaxBackups, "roundtrips.backups", 10, "Maximum number of old roundtrips files to retain")
+	watchCmd.Flags().BoolVar(&watchConfig.Output.Async, "roundtrips.async", false, "Batch JSON lines on a dedicated writer")
+	watchCmd.Flags().IntVar(&watchConfig.Output.QueueSize, "roundtrips.queue-size", 0, "Maximum buffered lines (0 uses 8192)")
+	watchCmd.Flags().IntVar(&watchConfig.Output.MaxQueueBytes, "roundtrips.max-queue-bytes", 0, "Maximum buffered JSON bytes (0 uses 16 MiB)")
+	watchCmd.Flags().StringVar(&watchConfig.Output.QueueFullPolicy, "roundtrips.queue-full-policy", "block", "Full async queue: block or drop_newest (lossy)")
+	watchCmd.Flags().IntVar(&watchConfig.Output.BatchSize, "roundtrips.batch-size", 0, "Maximum lines per write (0 uses 256)")
+	watchCmd.Flags().DurationVar(&watchConfig.Output.FlushInterval, "roundtrips.flush-interval", 0, "Maximum batching delay (0 uses 100ms)")
 	rootCmd.AddCommand(watchCmd)
 }

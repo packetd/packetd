@@ -59,17 +59,19 @@ type Message struct {
 }
 
 type decoder struct {
-	st         socket.TupleRaw
+	host       string
+	port       uint16
+	qclass     dnsmessage.Class
 	t0         time.Time
 	p          dnsmessage.Parser
 	drainBytes int
-	msg        *Message
+	msg        Message
 }
 
 func NewDecoder(st socket.Tuple, _ socket.Port, _ common.Options) protocol.Decoder {
 	return &decoder{
-		st:  st.ToRaw(),
-		msg: &Message{},
+		host: st.SrcIP.String(),
+		port: uint16(st.SrcPort),
 	}
 }
 
@@ -133,43 +135,54 @@ func (d *decoder) Free() {
 func (d *decoder) archive() *role.Object {
 	if !d.msg.Header.Response {
 		obj := role.NewRequestObject(&Request{
-			Host:    d.st.SrcIP,
-			Port:    d.st.SrcPort,
+			qclass:  d.qclass,
+			Host:    d.host,
+			Port:    d.port,
 			Proto:   PROTO,
 			Size:    d.drainBytes,
 			Time:    d.t0,
-			Message: *d.msg,
+			Message: d.msg,
 		})
 		return obj
 	}
 
 	obj := role.NewResponseObject(&Response{
-		Host:    d.st.SrcIP,
-		Port:    d.st.SrcPort,
+		qclass:  d.qclass,
+		Host:    d.host,
+		Port:    d.port,
 		Proto:   PROTO,
 		Size:    d.drainBytes,
 		Time:    d.t0,
-		Message: *d.msg,
+		Message: d.msg,
 	})
 	return obj
 }
 
 // decode 解析入口 按序解析各个 section
 func (d *decoder) decode(b []byte) (*role.Object, error) {
+	records, valid := validatedRecordCount(b)
+	if !valid {
+		return nil, errors.New("invalid DNS resource record length")
+	}
 	if err := d.decodeHeader(b); err != nil {
 		return nil, err
 	}
-
-	states := []func() error{
-		d.decodeQuestion,
-		d.decodeAnswer,
-		d.decodeAuthority,
-		d.decodeAdditional,
+	if err := d.decodeQuestion(); err != nil {
+		return nil, err
 	}
-	for _, f := range states {
-		if err := f(); err != nil {
-			return nil, err
-		}
+	// A query can still carry records such as EDNS options. Only skip
+	// the remaining sections when all three record counts are zero.
+	if records == 0 {
+		return d.archive(), nil
+	}
+	if err := d.decodeAnswer(); err != nil {
+		return nil, err
+	}
+	if err := d.decodeAuthority(); err != nil {
+		return nil, err
+	}
+	if err := d.decodeAdditional(); err != nil {
+		return nil, err
 	}
 	return d.archive(), nil
 }
@@ -216,7 +229,9 @@ func (d *decoder) decodeHeader(b []byte) error {
 		return err
 	}
 
-	d.drainBytes += len(b) // 记录请求字节数
+	d.drainBytes = len(b) // 记录请求字节数
+	d.qclass = 0
+	d.msg = Message{}
 	d.msg.Header = Header{
 		ID:       header.ID,
 		OpCode:   matchOpCodeName(header.OpCode),
@@ -251,20 +266,17 @@ type Question struct {
 //
 // 仅解析一个 questions
 func (d *decoder) decodeQuestion() error {
-	for {
-		q, err := d.p.Question()
-		if errors.Is(err, dnsmessage.ErrSectionDone) {
-			break
-		}
-
-		d.msg.QuestionSec.Name = q.Name.String()
-		d.msg.QuestionSec.Type = matchTypeName(q.Type)
-		if err := d.p.SkipAllQuestions(); err != nil {
-			return err
-		}
-		break
+	q, err := d.p.Question()
+	if errors.Is(err, dnsmessage.ErrSectionDone) {
+		return nil
 	}
-	return nil
+	if err != nil {
+		return err
+	}
+	d.msg.QuestionSec.Name = q.Name.String()
+	d.msg.QuestionSec.Type = matchTypeName(q.Type)
+	d.qclass = q.Class
+	return d.p.SkipAllQuestions()
 }
 
 // decodeResourceRecord 解析 DNS ResourceRecord 报文布局如下
@@ -351,7 +363,10 @@ func (d *decoder) decodeResourceRecord(t dnsmessage.Type) (string, bool, error) 
 
 	default:
 		unknown = true
-		_, _ = d.p.UnknownResource()
+		// A malformed resource does not advance the parser. Stop this datagram.
+		if _, err := d.p.UnknownResource(); err != nil {
+			return "", true, err
+		}
 	}
 
 	return s, unknown, nil
@@ -401,8 +416,11 @@ type Answer struct {
 func (d *decoder) decodeAnswer() error {
 	for {
 		h, err := d.p.AnswerHeader()
-		if err != nil || errors.Is(err, dnsmessage.ErrSectionDone) {
+		if errors.Is(err, dnsmessage.ErrSectionDone) {
 			break
+		}
+		if err != nil {
+			return err
 		}
 
 		answer := Answer{
@@ -438,8 +456,11 @@ type Authority struct {
 func (d *decoder) decodeAuthority() error {
 	for {
 		h, err := d.p.AuthorityHeader()
-		if err != nil || errors.Is(err, dnsmessage.ErrSectionDone) {
+		if errors.Is(err, dnsmessage.ErrSectionDone) {
 			break
+		}
+		if err != nil {
+			return err
 		}
 
 		record, unknown, err := d.decodeResourceRecord(h.Type)
@@ -474,8 +495,11 @@ type Additional struct {
 func (d *decoder) decodeAdditional() error {
 	for {
 		h, err := d.p.Additional()
-		if err != nil || errors.Is(err, dnsmessage.ErrSectionDone) {
+		if errors.Is(err, dnsmessage.ErrSectionDone) {
 			break
+		}
+		if err != nil {
+			return err
 		}
 
 		additional := Additional{

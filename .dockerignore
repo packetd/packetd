@@ -1,0 +1,6 @@
+.git
+packetd
+*.log
+*.pcap
+*.out
+dist

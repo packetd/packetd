@@ -14,6 +14,7 @@
 package roundtripstotraces
 
 import (
+	"strconv"
 	"strings"
 
 	"go.opentelemetry.io/collector/pdata/pcommon"
@@ -58,7 +59,13 @@ func (c *grpcConverter) Convert(rt socket.RoundTrip) ptrace.Span {
 	attr.PutStr("rpc.system", "grpc")
 	attr.PutStr("rpc.method", "POST")
 	attr.PutStr("rpc.service", req.Service)
-	attr.PutStr("rpc.grpc.status_code", rsp.Status)
+	attr.PutInt("rpc.grpc.status_code", int64(rsp.GRPCStatusCode))
+	if code, err := strconv.Atoi(rsp.Status); err == nil {
+		attr.PutInt("http.response.status_code", int64(code))
+	}
+	if rsp.GRPCStatusCode != 0 {
+		span.Status().SetCode(ptrace.StatusCodeError)
+	}
 	attr.PutInt("rpc.request.size", int64(req.Size))
 	attr.PutInt("rpc.response.size", int64(rsp.Size))
 

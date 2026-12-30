@@ -20,15 +20,16 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/packetd/packetd/common"
 	"github.com/packetd/packetd/common/socket"
-	"github.com/packetd/packetd/internal/splitio"
 	"github.com/packetd/packetd/internal/zerocopy"
 	"github.com/packetd/packetd/protocol/role"
 )
 
 func TestDecoderDecode(t *testing.T) {
+	large := buildFrame(1, frameData, 0, bytes.Repeat([]byte("c"), common.ReadWriteBlockSize))
 	tests := []struct {
 		name  string
 		input [][]byte
@@ -304,8 +305,8 @@ func TestDecoderDecode(t *testing.T) {
 				),
 				buildFrame(1, frameData, 0, bytes.Repeat([]byte("a"), 100)),
 				buildFrame(1, frameData, 0, bytes.Repeat([]byte("b"), 100)),
-				splitio.SplitChunk(buildFrame(1, frameData, 0, bytes.Repeat([]byte("c"), common.ReadWriteBlockSize)), common.ReadWriteBlockSize)[0],
-				splitio.SplitChunk(buildFrame(1, frameData, 0, bytes.Repeat([]byte("c"), common.ReadWriteBlockSize)), common.ReadWriteBlockSize)[1],
+				large[:common.ReadWriteBlockSize],
+				large[common.ReadWriteBlockSize:],
 				buildFrame(1, frameData, flagEndStream, bytes.Repeat([]byte("d"), 100)),
 			},
 			objs: []*role.Object{
@@ -331,15 +332,13 @@ func TestDecoderDecode(t *testing.T) {
 			var lst []*role.Object
 			for _, chunk := range tt.input {
 				objs, err := dec.Decode(zerocopy.NewBuffer(chunk), t0)
-				if err != nil {
-					break
-				}
+				require.NoError(t, err)
 				if objs != nil {
 					lst = append(lst, objs...)
 				}
 			}
 
-			assert.Equal(t, len(tt.objs), len(lst))
+			require.Len(t, lst, len(tt.objs))
 			for idx, obj := range lst {
 				assert.Equal(t, tt.objs[idx].Role, obj.Role)
 				switch obj.Role {

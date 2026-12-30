@@ -14,6 +14,11 @@
 package controller
 
 import (
+	"context"
+	"fmt"
+	"net"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/hashicorp/go-multierror"
@@ -24,118 +29,218 @@ import (
 )
 
 // portPools 记录了端口与协议池的映射关系
-//
-// 可通过 Reload 重新加载配置 pps 会对比新旧配置进行更新
 type portPools struct {
-	ports map[socket.Port]socket.L7Proto
-	pools map[socket.L7Proto]protocol.ConnPool
+	reload sync.Mutex
+	closed bool
+	table  atomic.Pointer[portTable]
+}
+
+// 路由和协议池必须来自同一版本，发布后不再修改。
+type portTable struct {
+	tcp, udp map[socket.Port]*portRules
+	pools    map[socket.L7Proto]protocol.ConnPool
+}
+
+type portRules struct {
+	wildcard *protocolRoute
+	hosts    map[socket.IPV]*protocolRoute
+}
+
+type protocolRoute struct {
+	proto socket.L7Proto
+	pool  protocol.ConnPool
+}
+
+func (pt *portTable) routes(l4 socket.L4Proto) map[socket.Port]*portRules {
+	switch l4 {
+	case socket.L4ProtoTCP:
+		return pt.tcp
+	case socket.L4ProtoUDP:
+		return pt.udp
+	default:
+		return nil
+	}
+}
+
+func (pt *portTable) bind(rule socket.L7Ports) error {
+	target := &protocolRoute{proto: rule.Proto, pool: pt.pools[rule.Proto]}
+	l4 := target.pool.L4Proto()
+	ports := pt.routes(l4)
+	if ports == nil {
+		return fmt.Errorf("unsupported transport %q", l4)
+	}
+	var host socket.IPV
+	if rule.Host != "" {
+		address := net.ParseIP(rule.Host)
+		if address == nil {
+			return fmt.Errorf("unresolved protocol host %q", rule.Host)
+		}
+		if v4 := address.To4(); v4 != nil {
+			host = socket.ToIPV4(v4)
+		} else {
+			host = socket.ToIPV6(address)
+		}
+	}
+	for _, port := range rule.Ports {
+		routes := ports[port]
+		if routes == nil {
+			routes = &portRules{}
+			ports[port] = routes
+		}
+		if old := routes.add(host, rule.Host == "", target); old != nil && old.proto != rule.Proto {
+			return fmt.Errorf("conflicting protocol rules for %s port %d: %s and %s", l4, port, old.proto, rule.Proto)
+		}
+	}
+	return nil
+}
+
+// add 返回与新规则重叠的已有目标。同一协议的重复规则可以共存。
+func (r *portRules) add(host socket.IPV, wildcard bool, target *protocolRoute) *protocolRoute {
+	if r.wildcard != nil {
+		return r.wildcard
+	}
+	if wildcard {
+		for _, old := range r.hosts {
+			if old.proto != target.proto {
+				return old
+			}
+		}
+		r.wildcard = target
+		r.hosts = nil
+		return nil
+	}
+	if old := r.hosts[host]; old != nil {
+		return old
+	}
+	if r.hosts == nil {
+		r.hosts = make(map[socket.IPV]*protocolRoute)
+	}
+	r.hosts[host] = target
+	return nil
 }
 
 func newPortPools(l7ports []socket.L7Ports, decoderConfig DecoderConfig) (*portPools, error) {
-	ports := make(map[socket.Port]socket.L7Proto)
-	pools := make(map[socket.L7Proto]protocol.ConnPool)
-
-	for _, pp := range l7ports {
-		for _, port := range pp.Ports {
-			ports[port] = pp.Proto
-			if _, ok := pools[pp.Proto]; !ok {
-				f, err := protocol.Get(pp.Proto)
-				if err != nil {
-					return nil, err
-				}
-				pools[pp.Proto] = f(decoderConfig.Get(string(pp.Proto)))
-			}
-		}
+	pps := &portPools{}
+	pps.table.Store(&portTable{})
+	if err := pps.Reload(l7ports, decoderConfig); err != nil {
+		return nil, err
 	}
-
-	return &portPools{
-		ports: ports,
-		pools: pools,
-	}, nil
+	return pps, nil
 }
 
 func (pps *portPools) Reload(l7ports []socket.L7Ports, decoderConfig DecoderConfig) error {
-	newPorts := make(map[socket.Port]socket.L7Proto)
-	newProto := make(map[socket.L7Proto]struct{})
-
-	for _, pp := range l7ports {
-		for _, port := range pp.Ports {
-			newPorts[port] = pp.Proto
-			newProto[pp.Proto] = struct{}{}
-		}
-	}
-
-	// 之前不存在的 protocol 标记为新增
-	// 存在则继续保持
-	added := make(map[socket.L7Proto]struct{})
-	newPools := make(map[socket.L7Proto]protocol.ConnPool)
-	for p := range newProto {
-		if conn, ok := pps.pools[p]; !ok {
-			added[p] = struct{}{}
-		} else {
-			newPools[p] = conn
-		}
-	}
-
-	// 新配置中不存在的 protocol 标记为删除
-	deleted := make(map[socket.L7Proto]struct{})
-	for p := range pps.pools {
-		if _, ok := newProto[p]; !ok {
-			deleted[p] = struct{}{}
-		}
-	}
-
-	var errs error
-	for p := range added {
-		f, err := protocol.Get(p)
-		if err != nil {
-			errs = multierror.Append(errs, err)
-			continue
-		}
-		newPools[p] = f(decoderConfig.Get(string(p)))
-	}
-
-	prev := pps.pools
-	pps.pools = newPools
-	pps.ports = newPorts
-
-	for p := range deleted {
-		prev[p].Clean()
-	}
-	return errs
+	return pps.reloadWith(l7ports, decoderConfig, nil)
 }
 
-func (pps *portPools) DecideProto(st socket.Tuple) (socket.Port, protocol.ConnPool) {
-	if p, ok := pps.ports[st.SrcPort]; ok {
-		return st.SrcPort, pps.pools[p]
+// 先验证新表，过滤器更新成功后再发布。失败时只释放本次创建的池。
+func (pps *portPools) reloadWith(l7ports []socket.L7Ports, decoderConfig DecoderConfig, apply func() error) error {
+	pps.reload.Lock()
+	defer pps.reload.Unlock()
+	if pps.closed {
+		return context.Canceled
 	}
-	if p, ok := pps.ports[st.DstPort]; ok {
-		return st.DstPort, pps.pools[p]
+	prev := pps.table.Load()
+	next := &portTable{
+		tcp:   make(map[socket.Port]*portRules),
+		udp:   make(map[socket.Port]*portRules),
+		pools: make(map[socket.L7Proto]protocol.ConnPool),
+	}
+	var errs error
+	for _, pp := range l7ports {
+		if len(pp.Ports) == 0 {
+			continue
+		}
+		if next.pools[pp.Proto] == nil {
+			pool := prev.pools[pp.Proto]
+			if pool == nil {
+				create, err := protocol.Get(pp.Proto)
+				if err != nil {
+					errs = multierror.Append(errs, err)
+					continue
+				}
+				pool = create(decoderConfig.Get(string(pp.Proto)))
+			}
+			next.pools[pp.Proto] = pool
+		}
+		if err := next.bind(pp); err != nil {
+			errs = multierror.Append(errs, err)
+		}
+	}
+	if errs == nil && apply != nil {
+		errs = apply()
+	}
+	if errs != nil {
+		next.cleanRemoved(prev)
+		return errs
+	}
+	pps.table.Store(next)
+	prev.cleanRemoved(next)
+	return nil
+}
+
+func (pps *portPools) Close() {
+	pps.reload.Lock()
+	defer pps.reload.Unlock()
+	pps.closed = true
+	empty := &portTable{}
+	prev := pps.table.Swap(empty)
+	prev.cleanRemoved(empty)
+}
+
+func (pt *portTable) cleanRemoved(keep *portTable) {
+	for proto, pool := range pt.pools {
+		if keep.pools[proto] == nil {
+			pool.Clean()
+		}
+	}
+}
+
+func (r *portRules) match(endpoint, peer socket.IPV) *protocolRoute {
+	if r == nil {
+		return nil
+	}
+	if r.wildcard != nil {
+		return r.wildcard
+	}
+	// BPF 的 host 可匹配任意一端，优先匹配配置端口所在端。
+	if target := r.hosts[endpoint]; target != nil {
+		return target
+	}
+	return r.hosts[peer]
+}
+
+func (pps *portPools) DecideProto(pkt socket.L4Packet) (socket.Port, protocol.ConnPool) {
+	table := pps.table.Load()
+	ports := table.routes(pkt.Proto())
+	st := pkt.SocketTuple()
+	if route := ports[st.SrcPort].match(st.SrcIP, st.DstIP); route != nil {
+		return st.SrcPort, route.pool
+	}
+	if route := ports[st.DstPort].match(st.DstIP, st.SrcIP); route != nil {
+		return st.DstPort, route.pool
 	}
 	return 0, nil
 }
 
 func (pps *portPools) RangePoolStats(f func(stats connstream.TupleStats)) {
-	for _, pool := range pps.pools {
-		pool.OnStats(func(stats connstream.TupleStats) {
-			f(stats)
-		})
+	for _, pool := range pps.table.Load().pools {
+		pool.OnStats(f)
 	}
 }
 
 func (pps *portPools) RemoveExpired(duration time.Duration) map[socket.L4Proto]int {
 	stats := make(map[socket.L4Proto]int)
-	for _, pool := range pps.pools {
+	for _, pool := range pps.table.Load().pools {
 		n := pool.RemoveExpired(duration)
-		stats[pool.L4Proto()] = n
+		stats[pool.L4Proto()] += n
 	}
 	return stats
 }
 
 func (pps *portPools) ActivePoolConns() map[socket.L4Proto]int {
 	stats := make(map[socket.L4Proto]int)
-	for _, pool := range pps.pools {
-		stats[pool.L4Proto()] = pool.ActiveConns()
+	for _, pool := range pps.table.Load().pools {
+		stats[pool.L4Proto()] += pool.ActiveConns()
 	}
 	return stats
 }

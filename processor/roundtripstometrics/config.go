@@ -25,13 +25,18 @@ type CommonConfig struct {
 	RequireLabels []string `config:"requireLabels" mapstructure:"requireLabels"`
 }
 
+type GRPCConfig struct {
+	RequireLabels  []string `config:"requireLabels" mapstructure:"requireLabels"`
+	StatusCodeMode string   `config:"statusCodeMode" mapstructure:"statusCodeMode"`
+}
+
 type Config struct {
 	Expired    time.Duration `config:"expired" mapstructure:"expired"`
 	HTTP       CommonConfig  `config:"http" mapstructure:"http"`
 	Redis      CommonConfig  `config:"redis" mapstructure:"redis"`
 	MySQL      CommonConfig  `config:"mysql" mapstructure:"mysql"`
 	HTTP2      CommonConfig  `config:"http2" mapstructure:"http2"`
-	GRPC       CommonConfig  `config:"grpc" mapstructure:"grpc"`
+	GRPC       GRPCConfig    `config:"grpc" mapstructure:"grpc"`
 	DNS        CommonConfig  `config:"dns" mapstructure:"dns"`
 	MongoDB    CommonConfig  `config:"mongodb" mapstructure:"mongodb"`
 	PostgreSQL CommonConfig  `config:"postgresql" mapstructure:"postgresql"`

@@ -40,19 +40,35 @@ type RoundTrip interface {
 	Validate() bool
 }
 
-func JSONMarshalRoundTrip(rt RoundTrip) ([]byte, error) {
-	type R struct {
-		Proto    L7Proto
-		Request  any
-		Response any
-		Duration string
-	}
-	return json.Marshal(R{
+// ValidRoundTripTime accepts equal capture timestamps, which are common on
+// coarse clocks and when several messages arrive in a single packet.
+func ValidRoundTripTime(start, end time.Time) bool {
+	return !start.IsZero() && !end.Before(start)
+}
+
+type roundTripJSON struct {
+	Proto    L7Proto
+	Request  any
+	Response any
+	Duration string
+}
+
+func describeRoundTrip(rt RoundTrip) roundTripJSON {
+	return roundTripJSON{
 		Proto:    rt.Proto(),
 		Request:  rt.Request(),
 		Response: rt.Response(),
 		Duration: rt.Duration().String(),
-	})
+	}
+}
+
+func JSONMarshalRoundTrip(rt RoundTrip) ([]byte, error) {
+	return json.Marshal(describeRoundTrip(rt))
+}
+
+// JSONMarshalRoundTripLine includes a single trailing LF for JSONL output.
+func JSONMarshalRoundTripLine(rt RoundTrip) ([]byte, error) {
+	return json.MarshalLine(describeRoundTrip(rt))
 }
 
 // L4Packet 表示 4 层网络数据包
@@ -73,6 +89,8 @@ type L4Packet interface {
 type TCPSegment struct {
 	Tuple   Tuple
 	Time    time.Time
+	SYN     bool
+	RST     bool
 	FIN     bool
 	Seq     uint32
 	Payload []byte

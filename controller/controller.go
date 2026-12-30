@@ -15,9 +15,10 @@ package controller
 
 import (
 	"context"
-	"io"
+	"net/http"
 	"os"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/pkg/errors"
@@ -30,8 +31,8 @@ import (
 	"github.com/packetd/packetd/internal/labels"
 	"github.com/packetd/packetd/internal/metricstorage"
 	"github.com/packetd/packetd/internal/pubsub"
+	"github.com/packetd/packetd/internal/rescue"
 	"github.com/packetd/packetd/internal/sigs"
-	"github.com/packetd/packetd/internal/wait"
 	"github.com/packetd/packetd/logger"
 	"github.com/packetd/packetd/pipeline"
 	"github.com/packetd/packetd/protocol"
@@ -53,8 +54,10 @@ type Controller struct {
 	pps            *portPools
 	metricsStorage *metricstorage.Storage
 
-	rtCh  chan socket.RoundTrip
-	rtBus *pubsub.PubSub
+	stop    sync.Once
+	workers sync.WaitGroup
+	rtCh    chan socket.RoundTrip
+	rtBus   *pubsub.PubSub
 }
 
 func setupLogger(conf *confengine.Config) error {
@@ -80,7 +83,7 @@ func setupLogger(conf *confengine.Config) error {
 	return nil
 }
 
-func New(conf *confengine.Config, configPath string) (*Controller, error) {
+func New(conf *confengine.Config, configPath string) (_ *Controller, err error) {
 	var cfg Config
 	if err := conf.UnpackChild("controller", &cfg); err != nil {
 		return nil, err
@@ -95,12 +98,26 @@ func New(conf *confengine.Config, configPath string) (*Controller, error) {
 		return nil, err
 	}
 
-	metricsStorage, err := metricstorage.New(conf)
+	// 初始化失败时还没有可供调用方 Stop 的 Controller。
+	var metricsStorage *metricstorage.Storage
+	var exp *exporter.Exporter
+	defer func() {
+		if err != nil {
+			snif.Close()
+			if exp != nil {
+				exp.Close()
+			}
+			if metricsStorage != nil {
+				metricsStorage.Close()
+			}
+		}
+	}()
+	metricsStorage, err = metricstorage.New(conf)
 	if err != nil {
 		return nil, err
 	}
 
-	exp, err := exporter.New(conf, metricsStorage)
+	exp, err = exporter.New(conf, metricsStorage)
 	if err != nil {
 		return nil, err
 	}
@@ -120,7 +137,7 @@ func New(conf *confengine.Config, configPath string) (*Controller, error) {
 		return nil, err
 	}
 
-	rtCh := make(chan socket.RoundTrip, common.Concurrency())
+	rtCh := make(chan socket.RoundTrip, cfg.RoundTripQueueSize)
 	ctx, cancel := context.WithCancel(context.Background())
 	return &Controller{
 		ctx:            ctx,
@@ -138,34 +155,41 @@ func New(conf *confengine.Config, configPath string) (*Controller, error) {
 	}, nil
 }
 
+func (c *Controller) startWorker(run func()) {
+	c.workers.Add(1)
+	go func() {
+		defer c.workers.Done()
+		run()
+	}()
+}
+
 func (c *Controller) Start() error {
 	c.setupServer()
 
-	for i := 0; i < common.Concurrency(); i++ {
-		go wait.Until(c.ctx, c.consumeRoundTrip)
+	for range c.cfg.RoundTripWorkers {
+		c.startWorker(c.consumeRoundTrips)
 	}
-	go c.removeExpiredConn()
+	c.startWorker(c.removeExpiredConn)
 
 	if c.svr != nil {
-		go func() {
-			err := c.svr.ListenAndServe()
-			if !errors.Is(err, io.EOF) {
+		c.startWorker(func() {
+			if err := c.svr.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 				logger.Errorf("failed to start server: %v", err)
 			}
-		}()
+		})
 	}
 
 	if c.cfg.AutoReload && c.configPath != "" {
-		go c.autoReload()
+		c.startWorker(c.autoReload)
 	}
 
 	c.exp.Start()
 	c.snif.SetOnL4Packet(func(pkt socket.L4Packet) {
-		port, pool := c.pps.DecideProto(pkt.SocketTuple())
+		port, pool := c.pps.DecideProto(pkt)
 		if pool == nil {
 			return
 		}
-		conn := pool.GetOrCreate(pkt.SocketTuple(), port)
+		conn := protocol.ConnForPacket(pool, pkt, port)
 		if conn == nil {
 			return
 		}
@@ -180,7 +204,7 @@ func (c *Controller) Start() error {
 			for _, stat := range conn.Stats() {
 				c.updatePoolStats(stat)
 			}
-			pool.Delete(pkt.SocketTuple())
+			protocol.DeleteForPacket(pool, conn, pkt)
 			return
 		}
 		logger.Debugf("failed to handle %s packet: %v", pkt.SocketTuple(), err)
@@ -198,44 +222,65 @@ func (c *Controller) Reload(conf *confengine.Config) error {
 		return err
 	}
 
-	if err := c.snif.Reload(&cfg); err != nil {
+	next, err := cfg.Resolved()
+	if err != nil {
 		return err
 	}
-	return c.pps.Reload(c.snif.L7Ports(), c.cfg.Decoder)
+	return c.pps.reloadWith(next.Protocols.L7Ports(), c.cfg.Decoder, func() error {
+		return c.snif.Reload(next)
+	})
 }
 
 func (c *Controller) Stop() {
-	c.snif.Close()
-	c.exp.Close()
-	c.cancel()
+	c.stop.Do(func() {
+		c.exp.BeginShutdown()
+		// 抓包回调全部退出后再关闭队列，等待已接收的记录写完。
+		c.snif.Close()
+		close(c.rtCh)
+		c.cancel()
+		if c.svr != nil {
+			if err := c.svr.Close(); err != nil {
+				logger.Errorf("failed to close server: %v", err)
+			}
+		}
+		c.workers.Wait()
+		c.pps.Close()
+		c.exp.Close()
+		c.metricsStorage.Close()
+	})
 }
 
 func (c *Controller) autoReload() {
-	ticker := time.NewTimer(30 * time.Second)
+	poll := c.configPoller(sigs.SelfReload)
+	ticker := time.NewTicker(30 * time.Second)
 	defer ticker.Stop()
-
-	getModeTime := func() time.Time {
-		info, err := os.Stat(c.configPath)
-		if err != nil {
-			return time.Time{}
-		}
-		return info.ModTime()
-	}
-
-	updated := getModeTime()
 
 	for {
 		select {
 		case <-ticker.C:
-			t := getModeTime()
-			if t != updated {
-				_ = sigs.SelfReload()
-				updated = t
-			}
-
+			poll()
 		case <-c.ctx.Done():
 			return
 		}
+	}
+}
+
+func (c *Controller) configPoller(reload func() error) func() {
+	previous, _ := os.Stat(c.configPath)
+	return func() {
+		current, err := os.Stat(c.configPath)
+		if err != nil {
+			return
+		}
+		if previous != nil && os.SameFile(previous, current) &&
+			current.ModTime().Equal(previous.ModTime()) && current.Size() == previous.Size() {
+			return
+		}
+		if err := reload(); err != nil {
+			logger.Errorf("failed to request config reload: %v", err)
+			return
+		}
+		previous = current
 	}
 }
 
@@ -256,6 +301,9 @@ func (c *Controller) removeExpiredConn() {
 }
 
 func (c *Controller) recordMetrics() {
+	roundTripQueueSize.Set(float64(len(c.rtCh)))
+	roundTripQueueCapacity.Set(float64(cap(c.rtCh)))
+	watchSubscribers.Set(float64(c.rtBus.Num()))
 	uptime.Set(float64(time.Now().Unix() - common.Started()))
 
 	bi := common.GetBuildInfo()
@@ -316,36 +364,50 @@ func (c *Controller) updateRemoveExpired(stats map[socket.L4Proto]int) {
 	}
 }
 
-func (c *Controller) consumeRoundTrip() {
-	for {
-		select {
-		case rt := <-c.rtCh:
-			handledRoundtrips.Inc()
-			record := common.NewRecord(common.RecordRoundTrips, rt)
-			c.publish(record)
-			c.exp.Export(record)
-			c.pl.Range(record, func(dst *common.Record) {
-				c.exp.Export(dst)
-			})
-
-		case <-c.ctx.Done():
-			return
-		}
+func (c *Controller) consumeRoundTrips() {
+	for rt := range c.rtCh {
+		c.consumeRoundTrip(rt)
 	}
 }
 
-func (c *Controller) publish(record *common.Record) {
-	switch record.RecordType {
-	case common.RecordRoundTrips:
-		data, ok := record.Data.(socket.RoundTrip)
-		if !ok {
-			return
-		}
+func (c *Controller) consumeRoundTrip(rt socket.RoundTrip) {
+	defer rescue.HandleCrash()
+	handledRoundtrips.Inc()
+	c.publish(rt)
+	c.pl.ProcessRoundTrip(rt, c.exp.Export, c.exp.ExportTrace)
+}
 
-		b, err := socket.JSONMarshalRoundTrip(data)
-		if err != nil {
+func (c *Controller) publish(rt socket.RoundTrip) {
+	watch := c.rtBus.Num() != 0
+	local := c.exp != nil && c.exp.AcceptRoundTrip()
+	if !watch && !local {
+		return
+	}
+
+	var data []byte
+	var err error
+	line := local && c.exp.NeedsJSON()
+	if line {
+		data, err = socket.JSONMarshalRoundTripLine(rt)
+	} else if watch {
+		data, err = socket.JSONMarshalRoundTrip(rt)
+	}
+	if err != nil {
+		encodingErrors.Inc()
+		if line {
 			return
 		}
-		c.rtBus.Publish(b)
+	} else if watch {
+		n := len(data)
+		if line {
+			n--
+		}
+		// The watch handler writes its own delimiter and must not overwrite the file's.
+		if dropped := c.rtBus.Publish(data[:n:n]); dropped > 0 {
+			watchDropped.Add(float64(dropped))
+		}
+	}
+	if local {
+		c.exp.ExportRoundTrip(rt, data)
 	}
 }

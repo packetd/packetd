@@ -14,6 +14,8 @@
 package roundtripstometrics
 
 import (
+	"strconv"
+
 	"github.com/packetd/packetd/common/socket"
 	"github.com/packetd/packetd/internal/labels"
 	"github.com/packetd/packetd/internal/metricstorage"
@@ -25,7 +27,7 @@ func init() {
 }
 
 type grpcConverter struct {
-	config CommonConfig
+	config GRPCConfig
 }
 
 func newGRPCConverter(config Config) converter {
@@ -45,7 +47,15 @@ func (c *grpcConverter) matchLabels(req *pgrpc.Request, rsp *pgrpc.Response) lab
 		case "request.service":
 			lbs = append(lbs, labels.Label{Name: "service", Value: req.Service})
 		case "response.status_code":
-			lbs = append(lbs, labels.Label{Name: "status_code", Value: rsp.Status})
+			code := rsp.Status
+			if c.config.StatusCodeMode != "http" {
+				code = strconv.Itoa(rsp.GRPCStatusCode)
+			}
+			lbs = append(lbs, labels.Label{Name: "status_code", Value: code})
+		case "response.grpc_status_code":
+			lbs = append(lbs, labels.Label{Name: "grpc_status_code", Value: strconv.Itoa(rsp.GRPCStatusCode)})
+		case "response.http_status_code":
+			lbs = append(lbs, labels.Label{Name: "http_status_code", Value: rsp.Status})
 		}
 	}
 	return lbs

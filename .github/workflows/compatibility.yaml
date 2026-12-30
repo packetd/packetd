@@ -1,0 +1,50 @@
+name: Compatibility
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '45 4 * * *'
+  push:
+    branches: [master, 'ci/**']
+  pull_request:
+    branches: [master]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  native:
+    if: github.event_name != 'schedule'
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - run: make test-replay test-shutdown
+      - run: |
+          ./packetd version | grep -F "$GITHUB_SHA"
+          test "$(go version -m ./packetd | head -1 | awk '{print $2}')" = "go$(cat .github/go-version)"
+          ./packetd --help
+      - name: Test with the minimum Go version from go.mod
+        if: runner.os == 'Linux'
+        run: |
+          export GOTOOLCHAIN="go$(awk '$1 == "go" {print $2}' go.mod)"
+          go version
+          go test -mod=readonly ./...
+  docker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/check-image

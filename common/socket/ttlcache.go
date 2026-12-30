@@ -16,13 +16,16 @@ package socket
 import (
 	"sync"
 	"time"
-
-	"github.com/packetd/packetd/internal/fasttime"
 )
+
+type expiration struct {
+	local   time.Time
+	capture time.Time
+}
 
 type TTLCache struct {
 	mut sync.RWMutex
-	set map[Tuple]time.Time
+	set map[Tuple]expiration
 
 	expired time.Duration
 	done    chan struct{}
@@ -30,7 +33,7 @@ type TTLCache struct {
 
 func NewTTLCache(expired time.Duration) *TTLCache {
 	tc := &TTLCache{
-		set:     make(map[Tuple]time.Time),
+		set:     make(map[Tuple]expiration),
 		expired: expired,
 		done:    make(chan struct{}),
 	}
@@ -43,13 +46,27 @@ func (tc *TTLCache) Close() {
 }
 
 func (tc *TTLCache) Set(tuple Tuple) {
+	tc.SetAt(tuple, time.Time{})
+}
+
+// SetAt 以报文时间重建冻结窗口，单独保留本机回收时间。
+func (tc *TTLCache) SetAt(tuple Tuple, at time.Time) {
 	tc.mut.Lock()
 	defer tc.mut.Unlock()
 
-	tc.set[tuple] = time.Now().Add(tc.expired)
+	e := expiration{local: time.Now().Add(tc.expired)}
+	if !at.IsZero() {
+		e.capture = at.Add(tc.expired)
+	}
+	tc.set[tuple] = e
 }
 
 func (tc *TTLCache) Has(tuple Tuple) bool {
+	return tc.HasAt(tuple, time.Time{})
+}
+
+// HasAt 使用同一时钟的时间戳比较，缺少报文时间时沿用本机时钟。
+func (tc *TTLCache) HasAt(tuple Tuple, at time.Time) bool {
 	tc.mut.RLock()
 	defer tc.mut.RUnlock()
 
@@ -58,8 +75,10 @@ func (tc *TTLCache) Has(tuple Tuple) bool {
 		return false
 	}
 
-	// 过期时间不要求非常精准 这里使用 UNIX 时间戳即可
-	return fasttime.UnixTimestamp() > v.Unix()
+	if !at.IsZero() && !v.capture.IsZero() {
+		return at.Before(v.capture)
+	}
+	return time.Now().Before(v.local)
 }
 
 func (tc *TTLCache) Count() int {
@@ -79,7 +98,7 @@ func (tc *TTLCache) gc() {
 			tc.mut.Lock()
 			now := time.Now()
 			for k, v := range tc.set {
-				if now.After(v) {
+				if now.After(v.local) {
 					delete(tc.set, k)
 				}
 			}

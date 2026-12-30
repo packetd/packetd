@@ -16,6 +16,7 @@ package common
 import (
 	"go.opentelemetry.io/collector/pdata/ptrace"
 
+	"github.com/packetd/packetd/common/socket"
 	"github.com/packetd/packetd/internal/metricstorage"
 )
 
@@ -29,6 +30,13 @@ const (
 
 type MetricsData struct {
 	Data []metricstorage.ConstMetric
+}
+
+// SpanConverter builds a span synchronously from a decoded round trip.
+// Each call transfers a fresh, mutable span to the caller. Queues retain
+// only that result and never the input pair.
+type SpanConverter interface {
+	Convert(socket.RoundTrip) ptrace.Span
 }
 
 type TracesData struct {

@@ -1,0 +1,90 @@
+name: Integration
+on:
+  workflow_dispatch:
+  push:
+    branches: [master, 'ci/**']
+  pull_request:
+    branches: [master]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  replay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - run: make test-replay
+      - name: Verify graceful drain and forced exit with stalled outputs
+        shell: bash
+        run: make test-shutdown | tee shutdown.log
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: shutdown
+          path: shutdown.log
+          if-no-files-found: error
+      - name: Verify the golden assertions reject a wrong status
+        run: |
+          sed -i 's/"Response.StatusCode":200/"Response.StatusCode":418/' tests/integration/golden.json
+          if make test-replay > negative.log 2>&1; then exit 1; fi
+          grep -F 'http Response.StatusCode' negative.log
+  loopback:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - run: make build
+      - name: Capture synthetic local traffic and check JSON, Prometheus and OTLP
+        run: |
+          sudo setcap cap_net_raw=ep ./packetd
+          PACKETD_BIN="$PWD/packetd" PACKETD_LIVE=1 go test -v -count=1 -run TestLive ./tests/integration
+      - name: Race-test the running agent during export stalls and shutdown
+        env:
+          GORACE: halt_on_error=1 atexit_sleep_ms=0
+        run: |
+          agent="$RUNNER_TEMP/packetd-race"
+          go build -race -o "$agent" .
+          sudo setcap cap_net_raw=ep "$agent"
+          PACKETD_BIN="$agent" PACKETD_PRESSURE=1 go test -race -v -count=1 -timeout=4m -run '^Test(Replay|TracePressure|OutputPressure|Shutdown)$' ./tests/integration
+      - name: Check lo and any with only loopback traffic
+        run: |
+          testbin="$RUNNER_TEMP/pcap.test"
+          go test -c -o "$testbin" ./sniffer/libpcap
+          sudo setcap cap_net_raw=ep "$testbin"
+          sudo unshare --net -- bash -euc '
+            ip link set lo up
+            exec runuser -u "$1" -- env PACKETD_LOOPBACK_TEST=1 "$2" -test.v -test.run "^TestLive" -test.timeout=60s
+          ' -- "$(id -un)" "$testbin"
+
+  collector:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - name: Check OTLP queue saturation, restart recovery and storage failure
+        run: |
+          make build
+          sudo setcap cap_net_raw=ep ./packetd
+          PACKETD_BIN="$PWD/packetd" PACKETD_COLLECTOR=1 go test -count=1 -v -timeout=8m -run '^TestCollector' ./tests/integration | tee collector.log
+        shell: bash
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: collector-recovery
+          path: collector.log
+          if-no-files-found: error

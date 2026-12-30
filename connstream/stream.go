@@ -125,13 +125,7 @@ func (p *pipe) confirm(st socket.Tuple) Stream {
 //
 // 当且仅当两条 Stream 均处于关闭状态时才返回 true
 func (p *pipe) isClosed() bool {
-	if p.l != nil && !p.l.IsClosed() {
-		return false
-	}
-	if p.r != nil && !p.r.IsClosed() {
-		return false
-	}
-	return true
+	return p.l != nil && p.r != nil && p.l.IsClosed() && p.r.IsClosed()
 }
 
 // Conn 代表着 1 条真正的 Layer4 链接 包含两个方向的 Stream
@@ -156,7 +150,8 @@ func (p *pipe) isClosed() bool {
 type Conn struct {
 	pipe     *pipe
 	l, r     socket.Tuple
-	activeAt int64 // unix timestamp
+	activeAt int64 // 本机最后处理时间，离线报文时间不能用于空闲回收
+	reset    bool
 }
 
 // NewConn 创建 Layer4 Connection
@@ -164,9 +159,10 @@ type Conn struct {
 // 传入的 tuple 仅为标识链接的两端的 socket.Tuple
 func NewConn(st socket.Tuple, f CreateStreamFunc) *Conn {
 	return &Conn{
-		pipe: &pipe{createStream: f},
-		l:    st,
-		r:    st.Mirror(),
+		activeAt: fasttime.UnixTimestamp(),
+		pipe:     &pipe{createStream: f},
+		l:        st,
+		r:        st.Mirror(),
 	}
 }
 
@@ -203,6 +199,9 @@ func (c *Conn) Stats() []TupleStats {
 // 对于 Conn 来讲 会先确定具体的 Stream 然后再调用其 Write 方法
 // 返回是否写入成功
 func (c *Conn) Write(seg socket.L4Packet, decodeFunc DecodeFunc) error {
+	if c.reset {
+		return ErrClosed
+	}
 	// 拒绝写入非此链接运行的 SocketTuple
 	if c.l != seg.SocketTuple() && c.r != seg.SocketTuple() {
 		return ErrSocketNotMatch
@@ -215,12 +214,26 @@ func (c *Conn) Write(seg socket.L4Packet, decodeFunc DecodeFunc) error {
 
 	// 写入并解码数据
 	c.activeAt = fasttime.UnixTimestamp()
-	return stream.Write(seg, decodeFunc)
+	err := stream.Write(seg, decodeFunc)
+	if tcp, ok := seg.(*socket.TCPSegment); ok {
+		if tcp.RST {
+			c.reset = true
+			return ErrClosed
+		}
+		if tcp.FIN && c.pipe.isClosed() {
+			return ErrClosed
+		}
+		if err == ErrClosed && !c.pipe.isClosed() {
+			// 已半关闭方向的 ACK 或重传不应提前终止对端。
+			return nil
+		}
+	}
+	return err
 }
 
 // IsClosed 返回 Conn 是否已经处于结束态
 func (c *Conn) IsClosed() bool {
-	return c.pipe.isClosed()
+	return c.reset || c.pipe.isClosed()
 }
 
 // ActiveAt 返回链接最后活跃时间

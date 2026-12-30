@@ -30,8 +30,11 @@ type Queue interface {
 	// PopTimeout 从队列中弹出一个元素 操作会 block 直到有元素或者超时
 	PopTimeout(timeout time.Duration) (any, bool)
 
+	// PopContext 等待消息，调用方取消或超时时立即返回。
+	PopContext(ctx context.Context, timeout time.Duration) (any, bool)
+
 	// Push 推送一个元素至队列中
-	Push(data any)
+	Push(data any) bool
 
 	// Close 关闭并清理队列
 	Close()
@@ -42,6 +45,7 @@ type channel struct {
 	id     string
 	ch     chan any
 	closed atomic.Bool
+	mu     sync.RWMutex
 }
 
 func newChannel(size int) Queue {
@@ -60,11 +64,15 @@ func (ch *channel) ID() string {
 }
 
 func (ch *channel) PopTimeout(timeout time.Duration) (any, bool) {
-	if ch.closed.Load() {
+	return ch.PopContext(context.Background(), timeout)
+}
+
+func (ch *channel) PopContext(ctx context.Context, timeout time.Duration) (any, bool) {
+	if ch.closed.Load() || ctx.Err() != nil {
 		return nil, false
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
 	select {
@@ -76,18 +84,23 @@ func (ch *channel) PopTimeout(timeout time.Duration) (any, bool) {
 	}
 }
 
-func (ch *channel) Push(data any) {
+func (ch *channel) Push(data any) bool {
+	ch.mu.RLock()
+	defer ch.mu.RUnlock()
 	if ch.closed.Load() {
-		return
+		return false
 	}
-
 	select {
 	case ch.ch <- data:
+		return true
 	default:
+		return false
 	}
 }
 
 func (ch *channel) Close() {
+	ch.mu.Lock()
+	defer ch.mu.Unlock()
 	if ch.closed.CompareAndSwap(false, true) {
 		close(ch.ch)
 	}
@@ -96,6 +109,8 @@ func (ch *channel) Close() {
 type PubSub struct {
 	mut    sync.RWMutex
 	queues map[string]Queue
+	// Most workers only need the zero-subscriber fast path.
+	count atomic.Int64
 }
 
 func New() *PubSub {
@@ -105,28 +120,34 @@ func New() *PubSub {
 }
 
 func (p *PubSub) Num() int {
-	p.mut.RLock()
-	defer p.mut.RUnlock()
-
-	return len(p.queues)
+	return int(p.count.Load())
 }
 
-func (p *PubSub) Subscribe(size int) Queue {
+func (p *PubSub) Subscribe(size int) Queue { return p.TrySubscribe(size, 0) }
+
+func (p *PubSub) TrySubscribe(size, limit int) Queue {
 	p.mut.Lock()
 	defer p.mut.Unlock()
 
+	if limit > 0 && len(p.queues) >= limit {
+		return nil
+	}
 	ch := newChannel(size)
 	p.queues[ch.ID()] = ch
+	p.count.Store(int64(len(p.queues)))
 	return ch
 }
 
-func (p *PubSub) Publish(msg any) {
+func (p *PubSub) Publish(msg any) (dropped int) {
 	p.mut.RLock()
 	defer p.mut.RUnlock()
 
 	for _, q := range p.queues {
-		q.Push(msg)
+		if !q.Push(msg) {
+			dropped++
+		}
 	}
+	return dropped
 }
 
 func (p *PubSub) Unsubscribe(q Queue) {
@@ -134,4 +155,5 @@ func (p *PubSub) Unsubscribe(q Queue) {
 	defer p.mut.Unlock()
 
 	delete(p.queues, q.ID())
+	p.count.Store(int64(len(p.queues)))
 }

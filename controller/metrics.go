@@ -20,6 +20,20 @@ import (
 	"github.com/packetd/packetd/common"
 )
 
+// Pending is a best-effort shutdown snapshot. The counts are at different
+// stages of the pipeline and must not be added together as a loss estimate.
+type Pending struct {
+	RoundTrips int
+	JSONLines  int64
+	Spans      int64
+}
+
+// Pending snapshots queue depths and in-flight work without waiting for Stop.
+func (c *Controller) Pending() Pending {
+	lines, spans := c.exp.Pending()
+	return Pending{RoundTrips: len(c.rtCh), JSONLines: lines, Spans: spans}
+}
+
 var (
 	uptime = promauto.NewGauge(
 		prometheus.GaugeOpts{
@@ -56,6 +70,15 @@ var (
 		[]string{"iface"},
 	)
 
+	roundTripQueueSize     = promauto.NewGauge(prometheus.GaugeOpts{Namespace: common.App, Name: "roundtrip_queue_size", Help: "Paired round trips waiting for a processor."})
+	roundTripQueueCapacity = promauto.NewGauge(prometheus.GaugeOpts{Namespace: common.App, Name: "roundtrip_queue_capacity", Help: "Capacity of the shared round trip queue."})
+	watchSubscribers       = promauto.NewGauge(prometheus.GaugeOpts{Namespace: common.App, Name: "watch_subscribers", Help: "Active HTTP watch subscriptions."})
+	watchDropped           = promauto.NewCounter(prometheus.CounterOpts{
+		Namespace: common.App, Name: "watch_dropped_messages_total", Help: "Messages skipped for full or closed watch subscribers.",
+	})
+	encodingErrors = promauto.NewCounter(prometheus.CounterOpts{
+		Namespace: common.App, Name: "roundtrip_encoding_errors_total", Help: "Round trips that could not be encoded for local output or watch subscribers.",
+	})
 	handledRoundtrips = promauto.NewCounter(
 		prometheus.CounterOpts{
 			Namespace: common.App,

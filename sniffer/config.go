@@ -14,6 +14,8 @@
 package sniffer
 
 import (
+	"net"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -35,7 +37,7 @@ type Config struct {
 	// IPVersion 指定监听 ipv4/ipv6 可选值为
 	// - v4
 	// - v6
-	// 空值或其他非法值均代表同时监听两者
+	// 空值代表同时监听两者，其他值会被拒绝
 	IPVersion string `config:"ipVersion"`
 
 	// Protocols 声明解析协议以及端口 使用列表允许同时指定多个协议
@@ -51,6 +53,34 @@ type Config struct {
 	// 实际代表着生成的 buffer 区域空间为 (1/2 * blockNum) MB 即默认 bufferSize 为 8MB
 	// 该数值仅能设置为 16 的倍数 非法数值将重置为默认值
 	BlockNum int `config:"blockNum"`
+}
+
+// Resolved 在加载时解析主机名，让抓包过滤器与协议选择使用同一组 IP。
+func (c Config) Resolved() (*Config, error) {
+	switch c.IPVersion {
+	case "", "v4", "v6":
+	default:
+		return nil, errors.Errorf("invalid sniffer.ipVersion %q, expected v4, v6 or empty", c.IPVersion)
+	}
+
+	rules := make([]ProtoRule, 0, len(c.Protocols.Rules))
+	for _, rule := range c.Protocols.Rules {
+		rule.Ports = slices.Clone(rule.Ports)
+		if rule.Host == "" || len(rule.Ports) == 0 || net.ParseIP(rule.Host) != nil {
+			rules = append(rules, rule)
+			continue
+		}
+		addrs, err := net.LookupIP(rule.Host)
+		if err != nil {
+			return nil, errors.Wrapf(err, "resolve protocol host %q", rule.Host)
+		}
+		for _, addr := range addrs {
+			rule.Host = addr.String()
+			rules = append(rules, rule)
+		}
+	}
+	c.Protocols.Rules = rules
+	return &c, nil
 }
 
 type IPVPicker string
@@ -150,6 +180,7 @@ func (ps Protocols) L7Ports() []socket.L7Ports {
 	var ports []socket.L7Ports
 	for _, proto := range ps.Rules {
 		ports = append(ports, socket.L7Ports{
+			Host:  proto.Host,
 			Ports: toPorts(proto.Ports),
 			Proto: socket.L7Proto(proto.Protocol),
 		})

@@ -14,6 +14,9 @@
 package roundtripstometrics
 
 import (
+	"fmt"
+	"slices"
+
 	"github.com/packetd/packetd/common"
 	"github.com/packetd/packetd/common/socket"
 	"github.com/packetd/packetd/internal/mapstructure"
@@ -46,6 +49,16 @@ func New(conf map[string]any) (processor.Processor, error) {
 	cfg := &Config{}
 	if err := mapstructure.Decode(conf, cfg); err != nil {
 		return nil, err
+	}
+	switch cfg.GRPC.StatusCodeMode {
+	case "", "grpc", "http":
+	default:
+		return nil, fmt.Errorf("grpc.statusCodeMode must be grpc or http, got %q", cfg.GRPC.StatusCodeMode)
+	}
+	for i, label := range cfg.GRPC.RequireLabels {
+		if slices.Contains(cfg.GRPC.RequireLabels[:i], label) {
+			return nil, fmt.Errorf("duplicate grpc.requireLabels entry %q", label)
+		}
 	}
 
 	impl := make(map[socket.L7Proto]converter)

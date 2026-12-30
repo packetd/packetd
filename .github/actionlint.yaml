@@ -1,0 +1,2 @@
+self-hosted-runner:
+  labels: [macos-15-intel]

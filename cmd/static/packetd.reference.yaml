@@ -1,6 +1,10 @@
 # packetd.reference.yaml
 # This is the reference configuration for packetd.
 
+# 收到首次 SIGINT 或 SIGTERM 后的进程停机时限，包含停止抓包、排空队列和导出。
+# 默认 0s 不限时。可设置为 10s 等带单位的时长，超时或再次收到信号会强制退出，可能丢失数据。
+shutdownTimeout: 0s
+
 # ========== logger configuration ==========
 #
 # Default: false
@@ -42,7 +46,7 @@ sniffer.engine: pcap
 # ipVersion 指定监听 ipv4/ipv6 可选值为
 # - v4
 # - v6
-# 空值或其他非法值均代表同时监听两者
+# 空值代表同时监听两者，其他值会被拒绝
 sniffer.ipVersion: ''
 
 # Default: false
@@ -60,7 +64,8 @@ sniffer.blockNum: 16
 #  - name: 规则名称
 #  - protocol: 协议名称
 #  - ports: 端口号列表
-#  - host: Host 地址（可选）
+#  - host: IP 地址或主机名（可选），在加载和重载时解析，匹配任一通信端
+# 同一端口可分别使用 TCP 和 UDP。同一传输层和端口下，不同协议需指定互不重叠的主机地址。
 sniffer.protocols:
   rules:
 #    - name: "redis"
@@ -92,6 +97,12 @@ server.address: ":9091"
 # timeout HTTP 服务超时时间
 server.timeout: 1m
 
+# 协议指标完整快照的字节上限，默认 32 MiB。超限返回 503，不发送部分结果
+server.maxSnapshotBytes: 33554432
+
+# 同时生成和发送的协议快照数，默认 2。总预算不得超过 512 MiB
+server.maxConcurrentScrapes: 2
+
 # Default: false
 # pprof 是否开启 pprof
 server.pprof: true
@@ -99,6 +110,11 @@ server.pprof: true
 
 # ========== controller configuration ==========
 #
+# 已配对的请求和响应共用阻塞队列。0 沿用 2 倍逻辑 CPU 数。
+# 队列容量和消费者数量可以分别设置，不改变抓包与重组顺序。
+controller.roundTripQueueSize: 0
+controller.roundTripWorkers: 0
+
 controller.layer4Metrics:
   # Default: false
   # enabled 是否上报 Layer4 指标
@@ -197,10 +213,14 @@ processor:
 #        - "request.question" # question
 
       grpc:
+        # 仅影响 response.status_code 标签。旧告警依赖 HTTP 200 时可设为 http
+        statusCodeMode: grpc
         requireLabels:
           # commonLabels...
 #        - "request.service" # service
 #        - "response.status_code" # status_code
+#        - "response.grpc_status_code" # grpc_status_code
+#        - "response.http_status_code" # http_status_code
 
       http:
         requireLabels:
@@ -284,6 +304,10 @@ exporter.traces:
   # endpoint 上报地址 如 'http://localhost:4318/v1/traces'
   endpoint: http://localhost:4318/v1/traces
 
+  # 每个可转换的请求独立采样，范围 0 到 1，默认 1 表示全量。
+  # 只影响 Trace，不改变本地输出和指标。
+  sampleRate: 1
+
   # Default: 100
   # batch 批量上报 span 数量
   batch: 100
@@ -293,8 +317,20 @@ exporter.traces:
   interval: 3s
 
   # Default: 15s
-  # timeout 上报超时时间
+  # timeout 单批上报的总时限，包含重试和退避。停机排空也使用此时限
   timeout: 15s
+
+  # Default: 0
+  # maxRetries 连接中断或 HTTP 429/502/503/504 时的额外尝试次数，范围为 0 至 5
+  # 部分拒收不重发。接收端已处理但响应丢失时，重试可能造成重复
+  maxRetries: 0
+
+  # 输入队列容量，单位为 Span，范围 0 至 1048576。0 沿用当前 CPU 数量的两倍
+  # 此值不包含正在组装、等待导出和发送中的批次
+  queueSize: 0
+
+  # block 队列满时等待，drop_newest 仅丢弃新到达的 Span 并单独计数
+  queueFullPolicy: block
 
 # exporter metrics 配置 是否通过 Prometheus RemoteWrite 协议以 HTTP 形式上报数据
 exporter.metrics:
@@ -311,7 +347,7 @@ exporter.metrics:
   interval: 1m
 
   # Default: 15s
-  # timeout 上报超时时间
+  # timeout 同一份快照发送及退避的总时限。HTTP 429、5xx 最多额外尝试两次
   timeout: 15s
 
 # exporter roundtrips 配置 是否将 roundtrip 以 JSON 数据写入文件或标准输出
@@ -323,6 +359,17 @@ exporter.roundtrips:
   # Default: false
   # console 是否输出到标准输出
   console: false
+
+  # 默认同步写。开启异步后，单个写协程按入队顺序批量写出。
+  async: false
+  # 排队上限同时约束条数和 JSON 字节数（含换行）。超限单行会被拒绝并计数。
+  queueSize: 8192
+  maxQueueBytes: 16777216
+  # block 等待空间。只有 async: true 可选 drop_newest，队列满时丢弃新行。
+  queueFullPolicy: block
+  # 满足条数、256 KiB、等待时间任一条件时开始写入，退出时排空。
+  batchSize: 256
+  flushInterval: 100ms
 
   # Default: 'packetd.roundtrips'
   # filename 输出文件

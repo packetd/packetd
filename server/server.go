@@ -26,16 +26,19 @@ import (
 )
 
 type Config struct {
-	Enabled bool          `config:"enabled"`
-	Address string        `config:"address"`
-	Pprof   bool          `config:"pprof"`
-	Timeout time.Duration `config:"timeout"`
+	MaxSnapshotBytes     int           `config:"maxSnapshotBytes"`
+	MaxConcurrentScrapes int           `config:"maxConcurrentScrapes"`
+	Enabled              bool          `config:"enabled"`
+	Address              string        `config:"address"`
+	Pprof                bool          `config:"pprof"`
+	Timeout              time.Duration `config:"timeout"`
 }
 
 type Server struct {
-	config Config
-	router *mux.Router
-	server *http.Server
+	snapshots chan *snapshot
+	config    Config
+	router    *mux.Router
+	server    *http.Server
 }
 
 // New 创建并返回 Server 实例
@@ -50,10 +53,16 @@ func New(conf *confengine.Config) (*Server, error) {
 		return nil, nil
 	}
 
+	slots, err := newSnapshots(config)
+	if err != nil {
+		return nil, err
+	}
+
 	router := mux.NewRouter()
 	s := &Server{
-		config: config,
-		router: router,
+		config:    config,
+		snapshots: slots,
+		router:    router,
 		server: &http.Server{
 			Handler:      router,
 			ReadTimeout:  config.Timeout,
@@ -73,6 +82,11 @@ func (s *Server) ListenAndServe() error {
 	}
 	logger.Infof("server listening on %s", s.config.Address)
 	return s.server.Serve(l)
+}
+
+// Close 停止监听并关闭现有的 HTTP 连接。
+func (s *Server) Close() error {
+	return s.server.Close()
 }
 
 func (s *Server) RegisterGetRoute(path string, f http.HandlerFunc) {
