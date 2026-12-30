@@ -41,14 +41,46 @@ const (
 	MaxConcurrentStreams = 100
 )
 
+// NewStreamMatcher 按流 ID 匹配两个方向。服务端可以在请求体发完前
+// 结束响应，例如 HTTP 413 或 gRPC Trailers-Only。
+func NewStreamMatcher() role.Matcher {
+	return make(streamMatcher)
+}
+
+type streamMatcher map[uint32]*role.Object
+
+func (m streamMatcher) Match(obj *role.Object) *role.Pair {
+	var id uint32
+	if obj.Role == role.Request {
+		id = obj.Obj.(*Request).StreamID
+	} else {
+		id = obj.Obj.(*Response).StreamID
+	}
+	if prev := m[id]; prev != nil {
+		if prev.Role == obj.Role {
+			return nil
+		}
+		delete(m, id)
+		if obj.Role == role.Request {
+			return &role.Pair{Request: obj, Response: prev}
+		}
+		return &role.Pair{Request: prev, Response: obj}
+	}
+	if len(m) >= MaxConcurrentStreams {
+		oldest := uint32(headerMask)
+		for sid := range m {
+			oldest = min(oldest, sid)
+		}
+		delete(m, oldest)
+	}
+	m[id] = obj
+	return nil
+}
+
 // NewConnPool 创建 HTTP2 协议连接池
 func NewConnPool(opts common.Options) protocol.ConnPool {
 	return protocol.NewL7TCPConnPool(
-		func() role.Matcher {
-			return role.NewListMatcher(MaxConcurrentStreams, func(req, rsp *role.Object) bool {
-				return req.Obj.(*Request).StreamID == rsp.Obj.(*Response).StreamID
-			})
-		},
+		NewStreamMatcher,
 		func(pair *role.Pair) socket.RoundTrip {
 			return &RoundTrip{
 				request:  pair.Request.Obj.(*Request),

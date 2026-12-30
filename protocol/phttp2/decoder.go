@@ -31,11 +31,10 @@ type decoder struct {
 	st         socket.TupleRaw
 	serverPort socket.Port
 
-	frames      frameReader
-	pending     headerBlock
-	hfd         *HeaderFieldDecoder
-	streams     map[uint32]*stream
-	maxStreamID uint32
+	frames  frameReader
+	pending headerBlock
+	hfd     *HeaderFieldDecoder
+	streams map[uint32]*stream
 }
 
 func NewDecoder(st socket.Tuple, serverPort socket.Port, opts common.Options) protocol.Decoder {
@@ -135,18 +134,16 @@ func (d *decoder) dispatch(f frame, t time.Time) *role.Object {
 	if f.kind == frameContinuation && d.pending.id == 0 {
 		return nil
 	}
-	if f.id > d.maxStreamID {
-		// 与原解析器相同，忽略异常跳变的流 ID，防止乱流占用流池。
-		if f.id-d.maxStreamID > MaxConcurrentStreams*2 {
-			return nil
-		}
-		d.maxStreamID = f.id
-	}
-
 	s := d.streams[f.id]
 	if s == nil {
 		switch f.kind {
-		case frameHeaders, framePushPromise, framePriority, frameWindowUpdate:
+		case framePriority, frameWindowUpdate:
+			// 控制帧可能先于 HEADERS 到达。仅在有空位时保留它的字节数。
+			if len(d.streams) >= MaxConcurrentStreams {
+				return nil
+			}
+			s = d.newStream(f.id)
+		case frameHeaders, framePushPromise:
 			s = d.newStream(f.id)
 		default:
 			return nil
@@ -170,10 +167,14 @@ func (d *decoder) dispatch(f frame, t time.Time) *role.Object {
 }
 
 func (d *decoder) newStream(id uint32) *stream {
-	// 流未正常结束时优先清理最早的流。
+	// 抓包可能从大流 ID 开始。限制在途数量，优先清理只有控制帧的记录。
 	if len(d.streams) >= MaxConcurrentStreams {
 		oldest := uint32(math.MaxUint32)
-		for sid := range d.streams {
+		for sid, candidate := range d.streams {
+			if candidate.header.fields == nil {
+				oldest = sid
+				break
+			}
 			oldest = min(oldest, sid)
 		}
 		delete(d.streams, oldest)

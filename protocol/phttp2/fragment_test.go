@@ -164,3 +164,71 @@ func TestSplitClientPreface(t *testing.T) {
 		require.Equal(t, "GET", objs[0].Obj.(*Request).Method)
 	}
 }
+
+func TestHeadersOnlyOnEstablishedConnection(t *testing.T) {
+	// The capture can begin on an existing connection. IDs are not a count
+	// of concurrently open streams.
+	var wire []byte
+	ids := []int{1001, 3001}
+	for _, id := range ids {
+		wire = append(wire, buildFrame(id, frameHeaders, flagEndStream, []byte{0x82, 0x86})...)
+		wire = append(wire, buildFrame(id, frameContinuation, flagEndHeaders, []byte{0x84})...)
+	}
+	for i := 1; i < len(wire); i++ {
+		got := decodeParts(t, false, wire[:i], wire[i:])
+		require.Len(t, got, len(ids), "cut at byte %d", i)
+		for k, id := range ids {
+			r := got[k].Obj.(*Request)
+			require.Equal(t, uint32(id), r.StreamID)
+			require.Equal(t, "GET", r.Method)
+			require.Equal(t, "/", r.Path)
+		}
+	}
+}
+
+func TestPriorityDoesNotEvictOpenHeaders(t *testing.T) {
+	for _, idleFirst := range []bool{false, true} {
+		var wire []byte
+		priority := buildFrame(2*MaxConcurrentStreams+1, framePriority, 0, make([]byte, 5))
+		for i := 0; i < MaxConcurrentStreams; i++ {
+			if i == 1 && idleFirst {
+				wire = append(wire, priority...)
+			}
+			wire = append(wire, buildFrame(2*i+1, frameHeaders, flagEndHeaders, []byte{0x83, 0x86, 0x84})...)
+		}
+		if !idleFirst {
+			wire = append(wire, priority...)
+		}
+		for i := 0; i < MaxConcurrentStreams; i++ {
+			wire = append(wire, buildFrame(2*i+1, frameData, flagEndStream, nil)...)
+		}
+		got := decodeParts(t, false, wire)
+		require.Equal(t, MaxConcurrentStreams, len(got), "priority before last headers: %v", idleFirst)
+		require.Equal(t, uint32(1), got[0].Obj.(*Request).StreamID)
+	}
+}
+
+func TestStreamMatcherBoundsAndDirection(t *testing.T) {
+	m := NewStreamMatcher().(streamMatcher)
+	for i := range uint32(MaxConcurrentStreams) {
+		id := 1001 + 2*i
+		require.Nil(t, m.Match(role.NewResponseObject(&Response{StreamID: id})))
+	}
+	require.Len(t, m, MaxConcurrentStreams)
+	first := m[1001]
+	require.Nil(t, m.Match(role.NewResponseObject(&Response{StreamID: 1001})))
+	pair := m.Match(role.NewRequestObject(&Request{StreamID: 1001}))
+	require.NotNil(t, pair)
+	require.Same(t, first, pair.Response)
+	require.Len(t, m, MaxConcurrentStreams-1)
+
+	for _, id := range []uint32{1201, 1203} {
+		require.Nil(t, m.Match(role.NewRequestObject(&Request{StreamID: id})))
+	}
+	require.Len(t, m, MaxConcurrentStreams)
+	require.NotContains(t, m, uint32(1003))
+	require.Nil(t, m.Match(role.NewRequestObject(&Request{StreamID: 1203})))
+	pair = m.Match(role.NewResponseObject(&Response{StreamID: 1203}))
+	require.NotNil(t, pair)
+	require.Equal(t, uint32(1203), pair.Request.Obj.(*Request).StreamID)
+}

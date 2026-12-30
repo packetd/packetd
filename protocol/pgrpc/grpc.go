@@ -46,11 +46,7 @@ func NewConnPool(opts common.Options) protocol.ConnPool {
 	maps.Copy(decoderOpts, opts)
 	decoderOpts.Merge(phttp2.OptTrailerKeys, []string{trailersGrpcStatus, trailersGrpcMessage})
 	return protocol.NewL7TCPConnPool(
-		func() role.Matcher {
-			return role.NewListMatcher(phttp2.MaxConcurrentStreams, func(req, rsp *role.Object) bool {
-				return req.Obj.(*phttp2.Request).StreamID == rsp.Obj.(*phttp2.Response).StreamID
-			})
-		},
+		phttp2.NewStreamMatcher,
 		func(pair *role.Pair) socket.RoundTrip {
 			return &RoundTrip{
 				request:  fromHTTP2Request(pair.Request.Obj.(*phttp2.Request)),
