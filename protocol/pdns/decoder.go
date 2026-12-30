@@ -59,7 +59,9 @@ type Message struct {
 }
 
 type decoder struct {
-	st         socket.TupleRaw
+	host       string
+	port       uint16
+	qclass     dnsmessage.Class
 	t0         time.Time
 	p          dnsmessage.Parser
 	drainBytes int
@@ -68,8 +70,9 @@ type decoder struct {
 
 func NewDecoder(st socket.Tuple, _ socket.Port, _ common.Options) protocol.Decoder {
 	return &decoder{
-		st:  st.ToRaw(),
-		msg: &Message{},
+		host: st.SrcIP.String(),
+		port: uint16(st.SrcPort),
+		msg:  &Message{},
 	}
 }
 
@@ -133,8 +136,9 @@ func (d *decoder) Free() {
 func (d *decoder) archive() *role.Object {
 	if !d.msg.Header.Response {
 		obj := role.NewRequestObject(&Request{
-			Host:    d.st.SrcIP,
-			Port:    d.st.SrcPort,
+			qclass:  d.qclass,
+			Host:    d.host,
+			Port:    d.port,
 			Proto:   PROTO,
 			Size:    d.drainBytes,
 			Time:    d.t0,
@@ -144,8 +148,9 @@ func (d *decoder) archive() *role.Object {
 	}
 
 	obj := role.NewResponseObject(&Response{
-		Host:    d.st.SrcIP,
-		Port:    d.st.SrcPort,
+		qclass:  d.qclass,
+		Host:    d.host,
+		Port:    d.port,
 		Proto:   PROTO,
 		Size:    d.drainBytes,
 		Time:    d.t0,
@@ -220,6 +225,7 @@ func (d *decoder) decodeHeader(b []byte) error {
 	}
 
 	d.drainBytes = len(b) // 记录请求字节数
+	d.qclass = 0
 	*d.msg = Message{}
 	d.msg.Header = Header{
 		ID:       header.ID,
@@ -255,23 +261,17 @@ type Question struct {
 //
 // 仅解析一个 questions
 func (d *decoder) decodeQuestion() error {
-	for {
-		q, err := d.p.Question()
-		if errors.Is(err, dnsmessage.ErrSectionDone) {
-			break
-		}
-
-		if err != nil {
-			return err
-		}
-		d.msg.QuestionSec.Name = q.Name.String()
-		d.msg.QuestionSec.Type = matchTypeName(q.Type)
-		if err := d.p.SkipAllQuestions(); err != nil {
-			return err
-		}
-		break
+	q, err := d.p.Question()
+	if errors.Is(err, dnsmessage.ErrSectionDone) {
+		return nil
 	}
-	return nil
+	if err != nil {
+		return err
+	}
+	d.msg.QuestionSec.Name = q.Name.String()
+	d.msg.QuestionSec.Type = matchTypeName(q.Type)
+	d.qclass = q.Class
+	return d.p.SkipAllQuestions()
 }
 
 // decodeResourceRecord 解析 DNS ResourceRecord 报文布局如下

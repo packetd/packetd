@@ -16,6 +16,8 @@ package pdns
 import (
 	"time"
 
+	"golang.org/x/net/dns/dnsmessage"
+
 	"github.com/packetd/packetd/common"
 	"github.com/packetd/packetd/common/socket"
 	"github.com/packetd/packetd/protocol"
@@ -31,11 +33,7 @@ const maxRecordSize = 64
 // NewConnPool 创建 DNS 协议连接池
 func NewConnPool(opts common.Options) protocol.ConnPool {
 	return protocol.NewL7UDPConnPool(
-		func() role.Matcher {
-			return role.NewListMatcher(maxRecordSize, func(req, rsp *role.Object) bool {
-				return req.Obj.(*Request).Message.Header.ID == rsp.Obj.(*Response).Message.Header.ID
-			})
-		},
+		func() role.Matcher { return &matcher{} },
 		func(pair *role.Pair) socket.RoundTrip {
 			return &RoundTrip{
 				request:  pair.Request.Obj.(*Request),
@@ -52,6 +50,7 @@ func NewConnPool(opts common.Options) protocol.ConnPool {
 type Request struct {
 	Host    string
 	Port    uint16
+	qclass  dnsmessage.Class
 	Proto   string
 	Size    int
 	Time    time.Time
@@ -62,6 +61,7 @@ type Request struct {
 type Response struct {
 	Host    string
 	Port    uint16
+	qclass  dnsmessage.Class
 	Proto   string
 	Size    int
 	Time    time.Time
