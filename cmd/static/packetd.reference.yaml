@@ -1,6 +1,10 @@
 # packetd.reference.yaml
 # This is the reference configuration for packetd.
 
+# 收到首次 SIGINT 或 SIGTERM 后的进程停机时限，包含停止抓包、排空队列和导出。
+# 默认 0s 不限时。可设置为 10s 等带单位的时长，超时或再次收到信号会强制退出，可能丢失数据。
+shutdownTimeout: 0s
+
 # ========== logger configuration ==========
 #
 # Default: false

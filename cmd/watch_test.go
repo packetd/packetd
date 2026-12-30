@@ -50,6 +50,10 @@ func TestWatchOutputOptions(t *testing.T) {
 func TestReferenceOutputDefaults(t *testing.T) {
 	cfg, err := confengine.LoadConfigPath("static/packetd.reference.yaml")
 	require.NoError(t, err)
+	require.True(t, cfg.Has("shutdownTimeout"))
+	timeout, err := shutdownTimeout(cfg)
+	require.NoError(t, err)
+	require.Zero(t, timeout)
 	var c controller.Config
 	var e exporter.Config
 	var s server.Config

@@ -78,12 +78,32 @@ exporter.roundtrips:
 
 - 异步模式由一个协程按入队顺序写出。达到批量条数、256 KiB、缓冲上限、最早一行等待时间或开始关闭时触发写入。单条超过批量字节数时单独写入。`flushInterval` 只限制凑批等待，不保证磁盘延迟或断电持久性。原有文件轮转参数继续生效。
 - 队列同时限制待写条数和 JSON 字节数（含换行）。在途批次、队列元数据、正在编码的对象和订阅者持有的内容另计。单行超过整个字节上限时，即使 `block` 也会拒绝并计数。单行还应小于轮转文件上限。
-- 默认 `block` 等待缓冲空间，慢写持续时可反向阻塞公共处理和抓包。`drop_newest` 只在 `async: true` 时有效，满时只丢本地输出的新行。其他出口若选择阻塞仍可拖慢抓包。正常关闭会排空队列，系统文件或标准输出的底层写入如果永久卡住，退出也可能等待。
+- 默认 `block` 等待缓冲空间，慢写持续时可反向阻塞公共处理和抓包。`drop_newest` 只在 `async: true` 时有效，满时只丢本地输出的新行。其他出口若选择阻塞仍可拖慢抓包。正常关闭会排空队列。默认情况下，文件或标准输出的底层写入如果永久卡住，进程也会一直等待。
 - 缓冲条数可按 `max(0, 峰值输入速率 − 故障期输出速率) × 需要吸收的秒数` 估算。每秒 2 万条、停写 250 ms 约需 5000 个槽位，平均每行 1 KiB 时仅排队正文约 4.9 MiB。恢复后的写入速率要高于输入速率才能清空积压。
 
 `packetd_roundtrip_output_records_total` 的 `result` 区分 `written`、`queue_full`、`too_large` 和 `unconfirmed`。短写和错误按整个批次未确认计数，避免重放部分写入的内容。`packetd_roundtrip_output_queue_` 前缀的 `size`、`capacity`、`bytes`、`max_bytes`、`oldest_seconds` 表示当前积压和上限。`queue_wait_seconds` 记录出队时批次最老一行的等待，`packetd_roundtrip_output_write_seconds` 记录批次写入耗时。
 
 命令行同样默认同步。可用 `packetd watch --proto 'http;8080' --console --roundtrips.async --roundtrips.queue-full-policy drop_newest` 启用异步控制台。用 `packetd watch --help` 查看容量、批量和等待时间选项。
+
+### 停机时限与强制退出
+
+在 agent 配置的顶层设置 `shutdownTimeout: 10s`，或使用 `packetd watch --proto 'http;8080' --console --shutdown-timeout 10s`。省略或设为 `0s` 时，进程继续等待正常排空。非零值需要时间单位，负数或无效时长会导致启动失败。该设置只在启动时读取，SIGHUP 重载不改变时限。
+
+从首次收到 SIGINT（Ctrl+C）或 SIGTERM 开始，等待正在执行的重载、停止抓包、处理队列和关闭导出共用一次时限。`exporter.traces.timeout` 仍单独限制 OTLP 排空，延长进程时限不会延长它。直接调用 Go 的 `Controller.Stop()` 仍等待清理完成。
+
+| 退出码 | 情况 |
+| --- | --- |
+| 0 | 正常完成停机。已丢弃、写入失败或未获远端确认的记录仍需查看日志和指标。 |
+| 124 | 进程停机时限耗尽。 |
+| 130 / 143 | 停机时再次收到 SIGINT / SIGTERM。即使时限为 0，也会强制退出。 |
+
+强制退出可能丢失内存中的记录或留下未写完的行。进程尝试向标准错误写一行诊断，最多额外等待 25 ms。管道堵塞或读端关闭时可能看不到这行。为外部进程管理器的强制终止时间留出调度和诊断余量。
+
+```text
+packetd: forced shutdown reason=timeout queued_roundtrips=2 pending_json=4 pending_spans=0
+```
+
+`queued_roundtrips` 只统计公共队列内的记录。`pending_json` 包含等待入队、已排队和正在写入的 JSON 行。`pending_spans` 包含采样后尚未完成处理的 Span。三项为各阶段的瞬时读数，可能涉及同一笔请求，也不覆盖尚未入队的抓包数据，不能相加估算丢失量。
 
 ## Metrics
 

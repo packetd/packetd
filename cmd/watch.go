@@ -18,27 +18,26 @@ import (
 	"fmt"
 	"html/template"
 	"os"
-	"os/signal"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/pkg/errors"
 	"github.com/spf13/cobra"
 
 	"github.com/packetd/packetd/confengine"
-	"github.com/packetd/packetd/controller"
 	"github.com/packetd/packetd/exporter"
-	"github.com/packetd/packetd/internal/sigs"
 )
 
 type watchCmdConfig struct {
-	Console   bool
-	File      string
-	Ifaces    string
-	IPVersion string
-	NoPromisc bool
-	Output    exporter.RoundTripsConfig
-	Protocols []string
+	Console         bool
+	File            string
+	Ifaces          string
+	IPVersion       string
+	NoPromisc       bool
+	Output          exporter.RoundTripsConfig
+	Protocols       []string
+	ShutdownTimeout time.Duration
 }
 
 type protoConfig struct {
@@ -82,6 +81,7 @@ func (c *watchCmdConfig) Yaml() ([]byte, error) {
 		return nil, err
 	}
 	text := `
+shutdownTimeout: {{ .ShutdownTimeout }}
 controller:
 processor:
 pipeline:
@@ -140,13 +140,14 @@ exporter:
 
 	var buf bytes.Buffer
 	err = tpl.Execute(&buf, map[string]interface{}{
-		"File":      c.File,
-		"Console":   c.Console,
-		"Ifaces":    c.Ifaces,
-		"IPVersion": c.IPVersion,
-		"NoPromisc": c.NoPromisc,
-		"Protos":    ports,
-		"Output":    output,
+		"File":            c.File,
+		"Console":         c.Console,
+		"Ifaces":          c.Ifaces,
+		"IPVersion":       c.IPVersion,
+		"NoPromisc":       c.NoPromisc,
+		"Protos":          ports,
+		"Output":          output,
+		"ShutdownTimeout": c.ShutdownTimeout,
 	})
 	return buf.Bytes(), err
 }
@@ -169,25 +170,16 @@ var watchCmd = &cobra.Command{
 			os.Exit(1)
 		}
 
-		ctr, err := controller.New(cfg, "")
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "failed to create controller: %v\n", err)
+		if err := runCapture(cfg, ""); err != nil {
+			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
-		terminate := sigs.Terminate()
-		defer signal.Stop(terminate)
-		if err := ctr.Start(); err != nil {
-			fmt.Fprintf(os.Stderr, "failed to start controller: %v\n", err)
-			os.Exit(1)
-		}
-
-		<-terminate
-		ctr.Stop()
 	},
 	Example: "# packetd watch --proto 'http;80,8080' --proto 'dns;53;127.0.0.1' --ifaces any --console",
 }
 
 func init() {
+	watchCmd.Flags().DurationVar(&watchConfig.ShutdownTimeout, "shutdown-timeout", 0, "Maximum time to drain after SIGINT or SIGTERM (0 waits indefinitely)")
 	watchCmd.Flags().BoolVar(&watchConfig.Console, "console", false, "Enable console logging")
 	watchCmd.Flags().BoolVar(&watchConfig.NoPromisc, "no-promisc", false, "Don't put the interface into promiscuous mode")
 	watchCmd.Flags().StringVar(&watchConfig.File, "pcap-file", "", "Path to pcap file to read from")

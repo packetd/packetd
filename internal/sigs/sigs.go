@@ -21,7 +21,8 @@ import (
 
 // Terminate 等待终止信号
 func Terminate() chan os.Signal {
-	ch := make(chan os.Signal, 1)
+	// Keep a second delivered signal available while shutdown starts.
+	ch := make(chan os.Signal, 2)
 	signal.Notify(ch, os.Interrupt, syscall.SIGTERM)
 	return ch
 }
